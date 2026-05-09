@@ -84,6 +84,10 @@ crashes/<ts>.log
 
 `docs/` 遵循 **Diátaxis** 方法论，索引见 [`docs/INDEX.md`](docs/INDEX.md)。新建/修改/删除文档时使用 `/diataxis-docs` skill。`docs/superpowers/` 不受 Diátaxis 管理。
 
+## Git 工作流
+
+分支命名规范、保护规则与合并流程详见 [docs/reference/git-workflow.md](docs/reference/git-workflow.md)。
+
 ## 实施阶段
 
 0. 脚手架（tsconfig/biome/vitest/harvey doctor）  

@@ -20,6 +20,7 @@
 
 | 文件 | 用途 |
 |------|------|
+| [reference/git-workflow.md](reference/git-workflow.md) | 分支命名规范、保护规则、提交格式、合并流程 |
 
 ## explanation/ — 理解类
 
