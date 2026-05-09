@@ -1,0 +1,412 @@
+# 技术架构 — harvey-agent
+
+> 文档类型：技术设计 / Tech Design Doc
+> 受众：未来的我 + 协作 agent
+> 关联：[prd.md](prd.md) · [../reference/tech-stack.md](../reference/tech-stack.md) · [../rfcs/](../rfcs/)
+> 详细规格：[../superpowers/specs/2026-05-09-harvey-agent-mvp-design.md](../superpowers/specs/2026-05-09-harvey-agent-mvp-design.md)（implementation notes，与本文同源；本文为对外稳定版）
+
+## 1. 顶层架构
+
+**单 Node 进程** 包揽 channel / agent / 反思任务。Agent 间通过 binding 隔离 workspace、sessions、memory；用户通过不同 channel + 不同 peer 访问不同 agent 分身。
+
+```
+                ┌────────────────────────────────────────┐
+                │  harvey-agent (单 Node 进程)            │
+                │                                        │
+   Telegram ──┐ │  ┌──────────────┐                      │
+   Discord ───┼─┼─▶ Channel Layer                        │
+   飞书   ───┘ │  └──────┬───────┘                       │
+                │         │ ChannelMessage               │
+                │         ▼                              │
+                │   Router (bindings) → agentId          │
+                │         │                              │
+                │         ▼                              │
+                │   ┌────────────────┐                   │
+                │   │ AgentManager   │ → Pi.Agent        │
+                │   └────────┬───────┘                   │
+                │            │                           │
+                │   slash? ──┼── yes → Command Registry  │
+                │            │                           │
+                │            │ no                        │
+                │            ▼                           │
+                │  Agent[coding] / Agent[life] / ...     │
+                │  （各自 workspace + sessions）         │
+                │            │                           │
+                │   agent_end                            │
+                │            │                           │
+                │            ▼                           │
+                │  p-queue (concurrency=1)               │
+                │            │                           │
+                │            ▼                           │
+                │  Reflection task（主线程 async）       │
+                └────────────────────────────────────────┘
+                              │
+                              ▼
+              ┌──────────────────────────────────────┐
+              │  ~/.harvey-agent/                    │
+              │   ├── config.json                    │
+              │   ├── core/MEMORY.md                 │
+              │   └── agents/<id>/                   │
+              │       ├── workspace/{SOUL,AGENTS,MEMORY}.md
+              │       ├── sessions/<peer>.jsonl      │
+              │       └── pending/<sid>-<ts>.md      │
+              └──────────────────────────────────────┘
+```
+
+### 1.1 关键约束
+
+| 约束 | 出处 |
+|---|---|
+| Pi 作为 npm 依赖只读消费，禁改源码 | [ADR-002](../rfcs/2026-05-09-002-build-on-pi.md) |
+| 全 TypeScript 单语言栈 | [ADR-003](../rfcs/2026-05-09-003-typescript-monolingual.md) |
+| 单进程多 agent | [ADR-004](../rfcs/2026-05-09-004-single-process-multi-agent.md) |
+| 文件系统是唯一权威数据源（重启从文件恢复） | 本文 §5 |
+| 反思任务跑主线程 async，不开 worker_threads | [ADR-006](../rfcs/2026-05-09-006-main-thread-async-reflection.md) |
+
+## 2. 组件划分
+
+3 包 npm monorepo（[ADR-005](../rfcs/2026-05-09-005-3-package-monorepo.md)）：
+
+```
+packages/
+├── lib/      # 纯逻辑层，不依赖 Pi、不做网络 IO（仅文件锁）
+│   ├── types/        AgentConfig, Binding, ChannelMessage, CommandContext, Candidate
+│   ├── paths/        ~/.harvey-agent/* 路径解析
+│   ├── config/       typebox schema + 校验
+│   ├── router/       bindings most-specific-wins
+│   └── memory/       MEMORY.md 读写、pending CRUD、nudge gate、文件锁
+├── agent/    # Pi 耦合层
+│   ├── runtime/      createAgent(config) → Pi.Agent，prompt queue, session state
+│   ├── tools/        read/write/edit/bash/remember/promote/dismiss/search
+│   ├── commands/     /help /stop /new /rename /undo + orphan cleanup
+│   └── reflection/   p-queue + 反思 prompt + LLM 调用
+└── app/      # IO + 进程入口
+    ├── channels/     Channel 接口；telegram (telegraf)；discord/feishu stub
+    ├── host/         装配、生命周期
+    ├── cli/          harvey memory 子命令
+    └── bin/          harvey / harvey-doctor 可执行
+```
+
+### 2.1 包边界（hard rules）
+
+| 规则 | 缘由 |
+|---|---|
+| `agent` 是唯一 import `@earendil-works/pi-agent-core` 的地方 | Pi 升级影响面锁在一个包内 |
+| `lib` 不知道 Pi 存在 | lib 可被 CLI 直接调，不能拖 Pi 依赖 |
+| 用户态 MEMORY.md 只能由 `agent/tools/remember.ts` → `lib.appendMemory()` 写 | 单 writer，不撞反思路径 |
+| 反思产物只能由 `agent/reflection` → `lib.recordCandidate()` 写到 `pending/` | 不撞用户路径 |
+| `agent/reflection` 不持有 Pi.Agent 引用 | 只接收 JSON snapshot，不能误改主线程状态 |
+
+### 2.2 何时拆为 8 包
+
+[ADR-005](../rfcs/2026-05-09-005-3-package-monorepo.md) 列出触发信号：memory 后端要换 / channel 团队化分人维护 / reflection 要发独立 npm。MVP 不拆。
+
+## 3. 数据流
+
+五条关键路径，按时序梳理。
+
+### 3.1 路径 1：用户消息 → agent 回复
+
+```
+TelegramChannel.on('message')
+   │
+   ▼
+ChannelMessage{channel, accountId, peer, text, attachments}
+   │
+   ├─ slash intercept: text.startsWith('/') && command 存在？
+   │     yes → 路径 5
+   │     no  → 继续
+   ▼
+Router.route(msg) → agentId
+   │
+   ▼
+PromptQueue[(agentId, peer)].enqueue(...)   ← 串行队列
+   │
+   ▼ 队列依次执行
+AgentManager.get(agentId) → Pi.Agent
+   │
+   ▼
+agent.prompt(text, attachments)
+   │
+   ├─ transformContext（每轮重读、纯函数）：
+   │     1. 读 core/MEMORY.md（字节上限截断）
+   │     2. 读 agents/<id>/MEMORY.md
+   │     3. 读 pending/ candidate（仅 nudgeEnabled=true 且门控命中）
+   │     4. 找 messages 最后一条 role==="user"
+   │     5. deep-clone 该消息，prepend <persistent-context> 块
+   │     6. 返回新数组（其他元素引用不变）
+   │     7. 持久化路径走 state.messages（pre-transform）
+   │
+   ├─ LLM stream → tools execute → ...
+   ▼
+Channel.send(peer, chunks)
+```
+
+### 3.2 路径 2：用户说"记住 X" → 同步 memory 写
+
+```
+LLM 决定调用 remember({scope, text})
+   │
+   ▼ pi-agent-core 触发 tool execute
+remember tool:
+   1. proper-lockfile 文件锁
+   2. append 到目标 MEMORY.md
+   3. 返回 toolResult
+```
+
+下一轮 transformContext 重读 MEMORY.md → agent 立即看到。
+
+### 3.3 路径 3：agent_end → 异步反思
+
+```
+agent.subscribe('agent_end', listener)
+   │
+   ▼ listener（同步、try/catch、不 await）：
+   if (sessionState.isAborting) return;
+   const snapshot = JSON.parse(JSON.stringify(state.messages.slice(-N)));
+   ReflectionQueue.enqueue(sessionId, snapshot);
+   │
+   ▼ p-queue concurrency=1，replace-on-duplicate (sessionId 单键)
+   ▼ task 执行前再次检查 isAborting
+   │
+   ▼ 反思 LLM call (max_tokens=400, input 截断 ~4K chars)
+   │
+   ▼ JSON 解析 → 写 pending/<sessionId>-<ts>.md
+```
+
+详见 [reference/testing.md](../reference/testing.md#反思-prompt-eval) 的 EVAL 协议。
+
+### 3.4 路径 4：Memory nudge（v0.2 触发后）
+
+> v0.1 默认关闭（`nudgeEnabled: false`）。CLI `harvey memory ...` 是主入口。本节描述启用后行为。
+
+```
+transformContext 内：
+   if pending 有未处理 candidate
+      AND lastNudgeTurn[(agentId,peer)] + nudgeIntervalTurns ≤ currentTurn
+      AND candidate.nextEligibleTurn ≤ currentTurn:
+         注入 <pending-memory-candidates> 块
+         lastNudgeTurn = currentTurn
+```
+
+**双层门控**：
+1. 全局：会话距上次 nudge ≥ `nudgeIntervalTurns`
+2. 单条：candidate `nextEligibleTurn` 已到（dismiss 退避用）
+
+agent 拿到 nudge 后：
+- `promote_memory({id, scope})` → 移到正式 MEMORY.md
+- `dismiss_candidate({id})` → `nextEligibleTurn = currentTurn + intervalTurns × 2^dismissCount`，连续 3 次物理删除
+- 不动 → 留下次
+
+**Turn counter 作用域**：每个 `(agentId, peer)` 独立计数。
+
+**容量上限**：`maxPending`（默认 50），按 confidence 升序 + createdAt 升序双键驱逐。
+
+### 3.5 路径 5：Slash 命令
+
+```
+slash 命中
+   │
+   ▼
+Router.route(msg) → agentId
+   │
+   ▼
+AgentManager.get(agentId) → Pi.Agent
+   │
+   ▼
+CommandRegistry.find(cmdName).execute({agentId, agent, channelMsg, send, args})
+```
+
+**`/stop` 特殊处理**（防 P0-2 race）：
+
+```typescript
+sessionState.isAborting = true;     // 同步置位，listener 看到立即丢弃
+try {
+  await agent.abort();
+  // dangling tool_use 扫尾：合成 isError=true 的 toolResult
+  const orphans = findOrphanToolUses(state.messages);
+  for (const id of orphans) {
+    pushSyntheticToolResult(id);    // 防下条 prompt 撞 provider 400
+    await appendJsonl(...);
+  }
+} finally {
+  sessionState.isAborting = false;
+}
+```
+
+**为什么不依赖 Pi 的 `errorMessage` 字串**：Pi 文档没固定 abort 的 errorMessage 内容；用本地 flag 显式标识。
+
+## 4. 配置与 workspace 布局
+
+```
+~/.harvey-agent/
+├── config.json                              # typebox 校验
+├── core/
+│   ├── MEMORY.md                            # 跨 agent 共享事实
+│   └── skills/                              # 占位，机制 3 用
+├── agents/<id>/
+│   ├── workspace/
+│   │   ├── SOUL.md                          # 人格（静态进 systemPrompt）
+│   │   ├── AGENTS.md                        # 行为约束（静态进 systemPrompt）
+│   │   └── MEMORY.md                        # 私有事实（每轮注入）
+│   ├── sessions/
+│   │   ├── <peer>.jsonl                     # 当前 session
+│   │   ├── <peer>.<n>.jsonl                 # archive (rolling, > 1000 行)
+│   │   └── <peer>.meta.json                 # turnCount + lastNudgeTurn
+│   └── pending/
+│       ├── <sessionId>-<ts>.md              # candidate (frontmatter+body)
+│       └── .broken/                         # 损坏的 frontmatter quarantine
+├── logs/
+│   ├── channel.log
+│   ├── memory.log
+│   ├── reflection.log
+│   └── host.log
+└── crashes/<ts>.log                         # uncaughtException dump
+```
+
+### 4.1 systemPrompt 静态 vs 动态注入
+
+[ADR-009](../rfcs/2026-05-09-009-static-system-prompt-dynamic-memory.md) 详述。摘要：
+
+| 内容 | 注入位置 | 何时刷新 |
+|---|---|---|
+| SOUL.md | Pi.Agent.systemPrompt | Agent 初始化时一次（重启 / SOUL 改了才变） |
+| AGENTS.md | Pi.Agent.systemPrompt | 同上 |
+| core MEMORY.md | transformContext 拼到 user message 前缀 | 每轮重读 |
+| agent MEMORY.md | transformContext 拼到 user message 前缀 | 每轮重读 |
+| pending nudge | transformContext 拼到 user message 前缀（命中门控时） | 每轮判断 |
+
+注入格式（伪码）：
+
+```
+<persistent-context>
+  <core-memory>...core/MEMORY.md...</core-memory>
+  <agent-memory>...agents/<id>/MEMORY.md...</agent-memory>
+  <!-- 仅 nudge 命中时 -->
+  <pending-memory-candidates>
+    (1) text...
+    (2) text...
+  </pending-memory-candidates>
+</persistent-context>
+
+<user>...用户原始消息...</user>
+```
+
+### 4.2 transformContext 关键不变量（防四方 bug）
+
+四个独立行为（jsonl 持久化 / 重启 reload / 每轮 prepend / reflection snapshot）必须遵守：
+
+| 不变量 | 实现 |
+|---|---|
+| transformContext 是纯函数 | 不 mutate input，返回新数组 + 仅替换的目标消息 deep clone |
+| jsonl 写盘只看 state.messages | persistMessages 读 pre-transform 原值，transform 输出仅给 LLM |
+| 重启 reload 干净 | 加载 jsonl 行不会带 `<persistent-context>`（从未入盘） |
+| reflection 拿 pre-transform 切片 | snapshot 来自 state.messages，干净 |
+
+### 4.3 配置 schema
+
+完整 schema 见 [reference/tech-stack.md §config](../reference/tech-stack.md#配置-schema)。最小字段：
+
+```jsonc
+{
+  "version": 1,
+  "defaultAgentId": "life",
+  "providers": {
+    "main": { "provider": "anthropic", "model": "claude-sonnet-4-6", "apiKeyEnv": "ANTHROPIC_API_KEY" }
+  },
+  "agents": [
+    { "id": "coding", "workspace": "...", "tools": { "allow": [...] }, "memory": { "nudgeEnabled": false } },
+    { "id": "life",   "workspace": "...", "tools": { "allow": [...] } }
+  ],
+  "channels": { "telegram": { "accounts": { "default": { "botTokenEnv": "TELEGRAM_BOT_TOKEN", "allowFrom": ["tg:..."] } } } },
+  "bindings": [
+    { "agentId": "coding", "match": { "channel": "telegram", "peer": { "kind": "direct", "id": "tg:..." } } },
+    { "agentId": "life",   "match": { "channel": "telegram" } }
+  ]
+}
+```
+
+## 5. Session 持久化
+
+| 维度 | 决定 |
+|---|---|
+| 格式 | jsonl，每行一条 message（[ADR-007](../rfcs/2026-05-09-007-jsonl-session-storage.md)） |
+| 写入 | 每轮 turn_end 后 append（proper-lockfile） |
+| Rolling | 单文件超 `maxLinesPerFile`（1000）→ rename 到 `<peer>.<n>.jsonl` |
+| 加载 | 反向遍历 archive 凑 `maxInMemoryMessages`（100）条 |
+| Turn counter | `<peer>.meta.json` 原子写（tmp + rename），读失败 retry 一次再 fallback 内存值 |
+
+## 6. 错误处理（分层）
+
+| 层 | 失败模式 | 策略 |
+|---|---|---|
+| 启动配置 | typebox 校验失败 / env 缺失 | 结构化诊断 + `harvey doctor` 提示 + exit(1)，不抛裸 stack |
+| Channel inbound | 网络抖动 / SDK 异常 | retry + exponential backoff；连续 5 次失败标记降级 + dead-letter log |
+| Router | 没有匹配 binding | fallback `defaultAgentId`；都没 → drop + warn |
+| Agent loop | LLM 5xx / rate limit | 复用 Pi failover/retry，最多 1 次；最终失败发回 channel |
+| Tool execute | 工具内部 throw | Pi 自动包成 toolResult error，LLM 自决继续 |
+| Memory 文件 IO | 锁失败 / 磁盘满 / frontmatter parse | tool 抛错 → LLM 收到；frontmatter 坏 → 移到 `pending/.broken/` |
+| Turn counter 读 | partial JSON during rename | retry 5ms 后再读；二次失败 fallback 内存值（**不**回 0） |
+| Reflection | LLM 失败 / parse 失败 | try/catch + reflection.log；连续 5 次失败主动 channel 通知用户 |
+| 进程崩溃 | OOM / unhandledRejection | 写 `crashes/<ts>.log`；外部 supervisor 自启；进行中反思任务丢弃不补跑 |
+
+详见 [reference/risks.md](../reference/risks.md)。
+
+## 7. 反思隔离取舍
+
+[ADR-006](../rfcs/2026-05-09-006-main-thread-async-reflection.md) 详述。摘要：
+
+| 风险 | worker_threads 解决吗？ | 我们的方案 |
+|---|---|---|
+| 反思阻塞用户对话 | ✅ | 反思是 I/O bound，主线程 async 本不阻塞 |
+| 反思误改 Agent state | ✅ | JSON.parse(JSON.stringify) 切片传递，不持引用 |
+| 反思崩溃影响主进程 | ⚠️ | try/catch + 全局 unhandledRejection handler |
+| 反思和用户抢 provider 配额 | ❌ | config 允许独立 provider/api key |
+| 反思和主线程同时写 memory | ❌ | single-writer-per-path：用户写 MEMORY.md，反思写 pending/ |
+| 反思读 session 半成品 | ❌ | 触发点放 agent_end + isAborting 检查 |
+| 反思跑飞烧钱 | ❌ | 每任务 max_tokens cap + sessionId dedup |
+
+未来如加本地 embedding / FTS 索引重建（CPU-bound）再引入 worker_threads。
+
+## 8. 并发 prompt 串行化
+
+Pi.Agent 不文档化为支持并发 `prompt()`。`steeringMode` 处理 in-flight 中插队，**不**处理两条 inbound message 排队。
+
+实现：`app/host` 维护 `Map<(agentId, peer), p-queue>`，每键 concurrency=1。第二条消息到达时第一条还没结束 → 进队列等待。队列上限 10，超过 → 回执"还在处理之前的消息..." + drop。
+
+## 9. 安全模型
+
+| 资产 | 威胁 | 缓解 |
+|---|---|---|
+| Memory 文件 | LLM 误写 | promote_memory 走 LLM 决策但 pending 是中间态可审；CLI 是 v0.1 主入口，避免静默写入 |
+| 文件系统访问 | LLM 通过工具读到敏感文件 | read/write/edit_file 工具 workspace 路径白名单（不允许 `..` / 绝对路径） |
+| Shell 执行 | LLM 拼出恶意命令 | bash 用 execFile（不走 shell）+ allowlist。**不是安全防线**，是防 LLM 拼错 |
+| API Key | 通过对话泄露 | API key 仅 env vars，不进 config 文件、不进 LLM context |
+| Channel 滥用 | 陌生人 DM bot 占用配额 | Telegram allowFrom 严格白名单 |
+
+**威胁模型边界**：本机被入侵 / 恶意提示词攻击 / Pi 本身漏洞 — **不在防御范围**。这是个人本机工具，不是面向公网的服务。
+
+## 10. 借鉴对照
+
+详尽版见 [tech-stack.md §borrow](../reference/tech-stack.md#上游借鉴对照)。
+
+| 设计点 | 来源 | 调整 |
+|---|---|---|
+| Pi.Agent 嵌入 | Openclaw `pi-embedded-runner` | 简化：去 multi-account auth、去 context-pruning extension |
+| 多 agent + workspace | Openclaw `agentDir` | 简化：不实现 sandbox |
+| Bindings 路由 | Openclaw bindings 算法 | 简化：只 peer / accountId / channel 三层；不支持通配符 |
+| Workspace 文件 SOUL/AGENTS/MEMORY | Openclaw / Hermes | 直接采用；MEMORY 改为每轮注入而非进 systemPrompt |
+| 异步反思 | Hermes curator | TS 重写 + 加前 20 次 EVAL 硬门槛 |
+| Memory nudge | Hermes memory_manager | TS 重写 + 改为 transformContext 拉式而非 cron 推式；turn counter per-(agentId,peer) |
+| Slash 命令 | Hermes / Openclaw `/new` `/stop` | 精简到 5 个 MVP 必备 |
+
+## 11. 实施纪律
+
+写每个新模块之前先看上游同名功能的源码（见 [tech-stack.md §borrow](../reference/tech-stack.md#上游借鉴对照)）。每个源文件头部加一行注释：
+
+```typescript
+// borrow-from: openclaw/src/agents/pi-embedded-runner/run/attempt.ts
+// dropped: multi-account auth profile rotation, context-pruning extension
+```
+
+让未来回看代码能立刻 trace 决策。
