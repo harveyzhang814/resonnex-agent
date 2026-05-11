@@ -84,6 +84,15 @@ crashes/<ts>.log
 - CI **禁止**跑真实 LLM call；所有自动化测试用 Pi 的 faux provider
 - v0.1 默认 `config.memory.nudgeEnabled: false` —— auto-nudge 代码 ship 但运行时关，CLI（`harvey memory ...`）是主 curation 入口；启用条件见 ADR-001
 
+## 测试索引
+
+| 类型 | 索引文件 | 使用场景 |
+|------|----------|----------|
+| 单元 / Component | [`docs/reference/unit-tests.md`](docs/reference/unit-tests.md) | 开发某模块时，按包/模块名定位测试文件 |
+| 集成 / E2E | [`docs/reference/integration-tests.md`](docs/reference/integration-tests.md) | 验证完整流程时，按场景定位集成测试 |
+| 手测方案 | [`docs/superpowers/manual-test-plan.md`](docs/superpowers/manual-test-plan.md) | 需真实 Telegram/LLM 的 case |
+| 测试结构规范 | [`docs/reference/test-structure.md`](docs/reference/test-structure.md) | 新增测试文件时的目录和命名规则 |
+
 ## 文档
 
 `docs/` 遵循 **Diátaxis** 方法论，索引见 [`docs/INDEX.md`](docs/INDEX.md)。新建/修改/删除文档时使用 `/diataxis-docs` skill。`docs/superpowers/` 不受 Diátaxis 管理。
