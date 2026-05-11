@@ -127,3 +127,19 @@
 | 测试内容 | Discord / Feishu stub 构造不抛；`start()` 抛 `"not implemented; PR welcome"` |
 | 对应 case | T6-2 |
 | 状态 | 待实现 |
+
+### bin / memory
+| 文件 | `packages/app/src/bin/memory.test.ts` |
+|------|---------------------------------------|
+| 测试内容 | `harvey memory list`（空 / 有内容）；`harvey memory show`（命中 / 不存在）；`harvey memory promote --scope agent`（写 MEMORY.md + 删 candidate）；`harvey memory promote --scope core`；`harvey memory add --scope agent/core`；`harvey memory reset-eligibility --agent`（重置 nextEligibleTurn） |
+| 对应 case | T5-1, T5-2, T5-3, T5-4, T5-7, T5-9 |
+| 运行 | `npx vitest run packages/app/src/bin/memory.test.ts` |
+| 状态 | 待实现（Phase 5 接 memory CLI 后激活） |
+
+**包含的测试场景：**
+- `list`：pending/ 为空 → "No pending candidates"；有 candidate → 显示 id 前 8 位、type、conf、dismissed=N、text
+- `show <prefix>`：精确显示 frontmatter + body；未知 prefix → 非零退出
+- `promote <prefix> --scope agent`：body 追加到 agent MEMORY.md；candidate 文件删除
+- `promote <prefix> --scope core`：body 追加到 core MEMORY.md；candidate 文件删除
+- `add --scope agent/core <text>`：text 写入对应 MEMORY.md
+- `reset-eligibility --agent <id>`：修改所有 candidate 的 nextEligibleTurn；无 candidate 时优雅退出

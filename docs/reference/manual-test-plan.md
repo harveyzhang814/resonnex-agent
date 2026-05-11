@@ -7,6 +7,12 @@
 
 > **已自动化（跳过人工）：** T0-2, T1-8, T1-9, T2-3, T2-4, T2-6, T3-6, T5-5, T5-6, T6-2
 > 对应测试文件见 `packages/*/src/**/*.test.ts`，`npm test` 覆盖。
+>
+> **集成测试覆盖（placeholder，Phase 1 接 createHarveyApp 后自动验证）：** T1-1, T1-3, T1-4, T1-5, T1-6, T1-7, T1-10, T3-4
+>
+> **单元测试覆盖（commands/reflection 逻辑层已验证，此处仅需 E2E 验证）：** T3-3, T3-5, T3-7, T4-3, T4-4
+>
+> **CLI 测试覆盖（`packages/app/src/bin/memory.test.ts`，Phase 5 前激活）：** T5-1, T5-2, T5-3, T5-4, T5-7, T5-9
 
 ---
 
@@ -57,6 +63,8 @@ paths:       ~/.harvey-agent/ writable OK
 
 ### T1-1 基础对话
 
+> **自动化覆盖：** `tests/integration/basic-conversation.test.ts`（T1-1）— 此处仅在真实 Telegram 上验证一次
+
 **步骤：**
 1. `harvey start`，等待日志出现 `channel: telegram polling started`
 2. Telegram 向 bot 发送 `你好`
@@ -77,6 +85,8 @@ paths:       ~/.harvey-agent/ writable OK
 
 ### T1-3 Session 重启恢复
 
+> **自动化覆盖：** `tests/integration/basic-conversation.test.ts`（T1-3）— 此处仅在真实环境验证一次
+
 **步骤：**
 1. 发送 `记住我叫小明`（bot 回复确认）
 2. 停止进程（Ctrl+C）
@@ -88,6 +98,8 @@ paths:       ~/.harvey-agent/ writable OK
 - 重启日志中出现 `session loaded: X messages`
 
 ### T1-4 FIFO 串行（快速连发）
+
+> **自动化覆盖：** `tests/integration/fifo-queue.test.ts`（T1-4）— 此处仅在真实环境验证一次
 
 **步骤：**
 1. 快速连发 3 条消息（间隔约 200ms）：
@@ -102,6 +114,8 @@ paths:       ~/.harvey-agent/ writable OK
 
 ### T1-5 `/stop` 中断
 
+> **自动化覆盖：** `tests/integration/stop-abort.test.ts`（T1-5）— 此处仅在真实环境验证一次
+
 **步骤：**
 1. 发送 `请写一篇 1000 字的文章`（触发长输出）
 2. 在输出过程中发送 `/stop`
@@ -112,6 +126,8 @@ paths:       ~/.harvey-agent/ writable OK
 - `host.log` 无 `toolUse without toolResult` 类错误
 
 ### T1-6 `/stop` 后 dangling tool_use 清理
+
+> **自动化覆盖：** `tests/integration/stop-abort.test.ts`（T1-6）— 此处仅在真实环境验证一次
 
 **步骤：**
 1. 发送 `请用 read_file 读取 SOUL.md，然后再用 bash 执行 ls`（触发多工具调用）
@@ -125,6 +141,8 @@ paths:       ~/.harvey-agent/ writable OK
 
 ### T1-7 连发超过上限（队列 drop）
 
+> **自动化覆盖：** `tests/integration/fifo-queue.test.ts`（T1-7）— 此处仅在真实环境验证一次
+
 **步骤：**
 1. 快速发送 12 条消息（超过队列上限 10）
 
@@ -133,6 +151,8 @@ paths:       ~/.harvey-agent/ writable OK
 - 前 10 条正常按序处理
 
 ### T1-10 allowFrom 白名单过滤
+
+> **自动化覆盖：** `tests/integration/basic-conversation.test.ts`（T1-10）— 此处仅在真实环境验证一次
 
 **步骤：**
 1. 用另一个 Telegram 账号（不在 `allowFrom` 里）向 bot 发消息
@@ -229,6 +249,8 @@ paths:       ~/.harvey-agent/ writable OK
 
 ### T3-3 `/new` 新建会话
 
+> **自动化覆盖：** `packages/agent/src/commands/commands.test.ts`（T3-3）— 此处验证真实 Telegram 端到端效果
+
 **步骤：**
 1. 和 bot 聊几轮（如告知姓名）
 2. 发送 `/new`
@@ -241,6 +263,8 @@ paths:       ~/.harvey-agent/ writable OK
 
 ### T3-4 `/new` 在 agent 运行时中断
 
+> **自动化覆盖：** `tests/integration/stop-abort.test.ts`（T3-4）— 此处仅在真实环境验证一次
+
 **步骤：**
 1. 发送 `写一篇 500 字文章`（触发长输出）
 2. 在输出过程中发 `/new`
@@ -250,6 +274,8 @@ paths:       ~/.harvey-agent/ writable OK
 - 后续发消息正常（无 provider 400）
 
 ### T3-5 `/undo` 撤销最后一轮
+
+> **自动化覆盖：** `packages/agent/src/commands/commands.test.ts` + `packages/lib/src/session/jsonl.test.ts`（T3-5）— 此处验证真实 Telegram 端到端效果
 
 **步骤：**
 1. 发送 `今天天气不错`（bot 回复）
@@ -262,6 +288,8 @@ paths:       ~/.harvey-agent/ writable OK
 - 发送 `你还记得我说什么了吗？` → bot 不知道"天气"那轮内容
 
 ### T3-7 `/rename` 重命名 session
+
+> **自动化覆盖：** `packages/agent/src/commands/commands.test.ts`（T3-7）— 此处验证真实文件系统效果
 
 **步骤：**
 1. 发送 `/rename work-2026`
@@ -300,6 +328,8 @@ paths:       ~/.harvey-agent/ writable OK
 
 ### T4-3 反思失败通知
 
+> **自动化覆盖（逻辑层）：** `packages/agent/src/reflection/reflection.test.ts`（T4-3）— 此处验证 Telegram 通知实际送达
+
 **步骤：**
 1. 故意配置一个错误的 reflection provider api key
 2. 进行几轮对话
@@ -311,6 +341,8 @@ paths:       ~/.harvey-agent/ writable OK
 - **主对话仍然正常**（反思失败不影响对话）
 
 ### T4-4 `/stop` 后反思不触发
+
+> **自动化覆盖（逻辑层）：** `packages/agent/src/reflection/reflection.test.ts`（T4-4）— 此处验证真实 pending/ 无新增
 
 **步骤：**
 1. 发 `/stop` 中断一个正在运行的 turn
@@ -342,6 +374,8 @@ paths:       ~/.harvey-agent/ writable OK
 
 ### T5-1 `harvey memory list`
 
+> **自动化覆盖：** `packages/app/src/bin/memory.test.ts`（T5-1）— 此处验证真实 pending/ 数据的输出格式
+
 **步骤：**
 1. 确保 `pending/` 已有若干 candidate（来自 Phase 4）
 2. 运行 `npx tsx packages/app/src/bin/harvey.ts memory list`
@@ -357,6 +391,8 @@ paths:       ~/.harvey-agent/ writable OK
 
 ### T5-2 `harvey memory show`
 
+> **自动化覆盖：** `packages/app/src/bin/memory.test.ts`（T5-2）— 此处验证真实 candidate 的显示
+
 **步骤：**
 1. 取 T5-1 列表中第一条的 id 前缀（如 `a1b2c3d4`）
 2. 运行 `harvey memory show a1b2c3d4`
@@ -366,6 +402,8 @@ paths:       ~/.harvey-agent/ writable OK
 - 包含 `scope`、`scopeReason`、`createdAt`、`sourceSessionId` 等全部字段
 
 ### T5-3 `harvey memory promote` → agent scope
+
+> **自动化覆盖：** `packages/app/src/bin/memory.test.ts`（T5-3）— 此处验证真实文件系统变更
 
 **步骤：**
 1. 运行 `harvey memory promote a1b2c3d4 --scope agent`
@@ -379,6 +417,8 @@ paths:       ~/.harvey-agent/ writable OK
 
 ### T5-4 `harvey memory promote` → core scope
 
+> **自动化覆盖：** `packages/app/src/bin/memory.test.ts`（T5-4）— 此处验证真实文件系统变更
+
 **步骤：**
 1. 取另一条 candidate，运行 `harvey memory promote <id> --scope core`
 2. 检查 `core/MEMORY.md`
@@ -388,6 +428,8 @@ paths:       ~/.harvey-agent/ writable OK
 - `pending/` 对应文件删除
 
 ### T5-7 `harvey memory add`
+
+> **自动化覆盖：** `packages/app/src/bin/memory.test.ts`（T5-7）— 此处验证真实文件写入后 agent 感知
 
 **步骤：**
 1. 运行 `harvey memory add --scope agent "用户习惯在深夜工作"`
@@ -407,6 +449,8 @@ paths:       ~/.harvey-agent/ writable OK
 - bot 回复包含刚 promote 的内容（transformContext 每轮重读文件，无需重启）
 
 ### T5-9 `harvey memory reset-eligibility`（v0.2 预备步骤）
+
+> **自动化覆盖：** `packages/app/src/bin/memory.test.ts`（T5-9）— 此处验证真实文件变更
 
 **步骤：**
 1. 运行 `harvey memory reset-eligibility --agent coding`
