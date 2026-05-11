@@ -1,0 +1,27 @@
+{
+  "name": "harvey-agent",
+  "version": "0.1.0-dev",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/lib",
+    "packages/agent",
+    "packages/app"
+  ],
+  "scripts": {
+    "test": "vitest --run",
+    "test:watch": "vitest",
+    "check": "biome check .",
+    "check:fix": "biome check --write ."
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.3.5",
+    "@types/node": "^20.0.0",
+    "tsx": "^4.0.0",
+    "typescript": "^5.6.0",
+    "vitest": "^1.0.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

@@ -1,0 +1,35 @@
+#!/usr/bin/env -S npx tsx
+// borrow-from: pi/packages/coding-agent/src/cli (subcommand dispatch); dropped: Commander, yargs
+// dropped: all subcommands except doctor (phase 1+)
+
+const sub = process.argv[2];
+
+async function main() {
+	switch (sub) {
+		case "doctor": {
+			const { runDoctor } = await import("../diagnose/doctor.js");
+			await runDoctor();
+			return;
+		}
+		case "start":
+		case "memory":
+		case "install-service":
+		case "restart":
+			console.error(`harvey ${sub}: not yet implemented (phase 1+)`);
+			process.exit(2);
+			return;
+		case undefined:
+		case "--help":
+		case "-h":
+			console.log(`usage: harvey <doctor|start|memory|install-service|restart>`);
+			return;
+		default:
+			console.error(`unknown subcommand: ${sub}`);
+			process.exit(2);
+	}
+}
+
+main().catch((err) => {
+	console.error(err);
+	process.exit(1);
+});
