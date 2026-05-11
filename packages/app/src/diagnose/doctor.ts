@@ -7,6 +7,7 @@ export async function runDoctor(): Promise<void> {
 	const nodeOk = nodeMajor >= 20;
 	console.log(`node:        ${nodeVersion} ${nodeOk ? "✓" : "✗ (need >= 20)"}`);
 	console.log(`config:      not implemented (phase 1)`);
+	console.log(`env vars:    not implemented (phase 1)`);
 	console.log(`telegram:    not implemented (phase 1)`);
 	console.log(`provider:    not implemented (phase 1)`);
 	if (!nodeOk) process.exit(1);
