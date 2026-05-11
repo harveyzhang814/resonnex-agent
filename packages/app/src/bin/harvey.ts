@@ -11,7 +11,11 @@ async function main() {
 			await runDoctor();
 			return;
 		}
-		case "start":
+		case "start": {
+			const { startHost } = await import("../host/host.js");
+			await startHost();
+			return;
+		}
 		case "memory":
 		case "install-service":
 		case "restart":
