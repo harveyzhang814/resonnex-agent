@@ -72,11 +72,11 @@ crashes/<ts>.log
 
 - **禁止修改 Pi 源码**（`/Users/harveyzhang96/Repositories/pi`）—— 只读消费
 - **`lib` 不知道 Pi 存在**，`app` 也不直接 import Pi
-- 写每个新模块前先对照参考仓同名功能：
-  - `lib/router` → `openclaw/src/agents/` binding 解析
-  - `agent/runtime` → `openclaw/src/agents/pi-embedded-runner/`
-  - `agent/reflection` → `hermes-agent/agent/curator.py`（理解算法，不复制代码）
-  - `app/channels/telegram` → `openclaw/src/channels/telegram/`
+- 写每个新模块前先对照参考仓同名功能（详见 `docs/superpowers/research/2026-05-10-*.md`）：
+  - `lib/router` → `openclaw/src/bindings/` + `src/channels/conversation-binding-context.ts`（hermes 无路由层）
+  - `agent/runtime` → `openclaw/src/agents/pi-embedded-runner/`、hermes `agent/prompt_builder.py` + `context_engine.py`
+  - `agent/reflection` → ⚠️ **hermes 没有等价模块**。`curator.py` 是 skill 库维护器（fork agent 合并 narrow skills），不是从对话学习的反思器。借鉴它的**工程模式**（fork agent + skip_memory + skip_context + 独立 provider + 三层 try/except + `absorbed_into` 模式），不是反思算法
+  - `app/channels/telegram` → `openclaw/src/channels/plugins/telegram/` + hermes `gateway/platforms/telegram/`
 - 每个源文件头部写一行注释：对照了哪个上游 + 主动放弃了哪些特性
 - CI **禁止**跑真实 LLM call；所有自动化测试用 Pi 的 faux provider
 

@@ -88,7 +88,7 @@ harvey-agent/
     │   ├── runtime/       # createAgent(config) → Pi.Agent，tools/hooks 装配
     │   ├── tools/         # read/write/edit/bash/remember/promote/dismiss/search 实装
     │   ├── commands/      # /help /stop /new /rename /undo handler
-    │   └── reflection/    # p-queue + dedup + token cap + LLM 调用
+    │   └── reflection/    # p-queue + dedup + reflection-agent（Pi.Agent）装配与触发
     └── app/        # IO + 进程入口
         ├── channels/      # Channel 接口；telegram（telegraf SDK）；discord/feishu stub
         ├── host/          # 装配、生命周期、CLI
@@ -106,8 +106,8 @@ harvey-agent/
 ### 关键边界
 
 1. **`agent` 是唯一直接 import Pi 的地方**——`lib` 与 `app` 都不知道 Pi 存在。Pi 升级影响面锁在 `agent` 包内。
-2. **`lib/memory` 写入纪律**：用户态 MEMORY.md 只能由 `agent/tools/remember.ts` 调用 `lib.appendMemory()` 写；反思产物只能由 `agent/reflection` 调用 `lib.recordCandidate()` 写到 `pending/`。两条路径文件路径互不重叠。
-3. **`agent/reflection` 不持有 `Pi.Agent` 引用**——只接收 structuredClone 的 message snapshot，不能误改主线程状态。
+2. **`lib/memory` 写入纪律**：用户态 MEMORY.md 只能由 `agent/tools/remember.ts` 调用 `lib.appendMemory()` 写；两条写入路径（主对话 remember tool、reflection-agent remember tool）都经过同一接口，不撞路径。
+3. **reflection-agent 是独立 Pi.Agent 实例**——持有自己独立的 state，不共享主对话 agent 的 state；通过 snapshot 传入对话内容，不持主对话 agent 引用。
 4. **`agent/commands` 不依赖任何具体 channel**——`app/channels` 负责 `/` 前缀检测和 `setMyCommands` 注册，handler 全在 `agent/commands`。
 
 ### 何时拆为 8 包
@@ -172,6 +172,8 @@ Channel.send(peer, chunks)   (按 chunk size 边出边发)
 | **jsonl 写盘只看 `state.messages`** | persistMessages() 在 turn_end 触发，读取 `agent.state.messages`（pre-transform）；transformContext 输出仅给 LLM 看，不入盘 |
 | **重启 reload 干净** | 加载 jsonl 行时不会带任何 `<persistent-context>` 块（因为从未入盘）；reload 后第一次 transformContext 仍能正确注入 |
 | **reflection 拿 pre-transform 切片** | reflection.enqueue() 调用时拿的是 `agent.state.messages` 的 JSON 深拷贝，不是 transformContext 输出；snapshot 干净 |
+| **turn 内 memory 快照一致** | transformContext 在每次 LLM call 时执行（含 tool-loop 内中间 turn）。找最后一条 `role==="user"` prepend，该消息是 turn 起点的 user 消息（tool-loop 中 user 不会再更新），故所有 tool-loop 内 LLM call 拿到的 persistent-context 与 turn 起点一致——mid-turn 的 reflection 写入不会改变当前 turn 的 memory 快照 |
+| **channel 输出过滤 `<persistent-context>`** | channel adapter 在 stream 输出路径上维护跨 chunk 状态机，检测并丢弃 `<persistent-context>…</persistent-context>` 块，防止 LLM 在被问"你的 context 是什么"时原样吐出注入内容 |
 
 **关于 tool-loop 中的 transformContext**：Pi 在每次 LLM call 前都跑 transformContext（包括 turn 内多次 tool 调用产生的回合）。规则相同——找最后一条 `role==="user"` 消息 prepend。**toolResult 在前但 user 在更前**也是合法的（典型情形：`[user, assistant(tool_call), toolResult, ...]`）；prepend 仍然落到最早那条 user 上，意味着 tool-loop 中 LLM 看到的 persistent-context 与 turn 起点一致。这是正确的——同一轮的工具调用不应看到不同 memory。
 
@@ -191,36 +193,39 @@ LLM 决定调用 remember({scope: "agent" | "core", text: "..."})
    │
    ▼ pi-agent-core 触发 tool execute
 remember tool:
-   1. proper-lockfile 文件锁
-   2. append 到目标 MEMORY.md
-   3. 返回 toolResult
+   1. prompt injection 扫描（5 类正则黑名单 + Unicode 零宽检测）
+      命中时：返回 toolResult error "content rejected: injection pattern detected"，不写盘
+   2. proper-lockfile 文件锁
+   3. 去重检查：读现有 MEMORY.md，若 text（trim 后）已存在则跳过 append，返回 "already recorded"
+   4. 原子写入：append 到临时文件 → fsync → rename 替换（防读写交叉撕裂）
+   5. 返回 toolResult
 ```
 
+**同样的注入扫描 + 去重 + 原子写入规则适用于所有写 MEMORY.md 的入口**：`remember` tool、`promote_memory` tool、CLI `harvey memory add/promote`、reflection-agent 写入。
+
 ### 3.3 路径 3：agent_end → 异步反思
+
+反思是有工具调用的 agentic 流程（ADR-010），由专用 `reflection-agent`（Pi.Agent）执行，自主决定读哪些上下文、写什么 memory。
 
 ```
 agent.subscribe('agent_end', listener)
    │
    ▼ listener 体内（**同步执行，不 await，整体 try/catch**）：
 try {
-  // 1. 检查 isAborting 标志（由 /stop handler 在调 agent.abort() 前置位）
-  if (sessionState.isAborting) return;   // 不反思被中断的会话
+  if (sessionState.isAborting) return;
 
-  // 2. 浅快照构造
   const snapshot = JSON.parse(JSON.stringify(state.messages.slice(-N)));
   //                  ↑ JSON round-trip 而非 structuredClone：
   //                    AgentMessage 推测可能含 AbortSignal / Error 类，
   //                    structuredClone 会 throw（实施期 phase 1 verify）
 
-  // 3. 入队（fire-and-forget）
   ReflectionQueue.enqueue({
     agentId,
     sessionId,
     messageSnapshot: snapshot,
-    dedupKey: sessionId,    // ← 仅 sessionId；同 session 新触发 replace 队列同 key
+    dedupKey: sessionId,    // 同 session 新触发 replace 队列同 key
   });
 } catch (err) {
-  // listener 内任何异常都不能上抛——会污染 Pi 的 agent_end 设计
   reflectionLog.warn({ agentId, sessionId, err }, 'reflection enqueue failed');
 }
    │
@@ -228,28 +233,29 @@ try {
    │
    ▼ task 执行时再次检查 isAborting，命中则丢弃
    │
-   ├─ input snapshot 按字符数截断到 ≈4K（中文约 2K tokens；ASCII 约 1K tokens），保留 tail
-   ├─ LLM call with max_tokens=400（cap "输入截断后" + "输出上限"，**无法**事后 cap"实际消费 token"——这是 LLM 调用本身限制）
+   ▼ reflectionAgent.prompt(buildReflectionPrompt(snapshot, agentId))
+      reflection-agent 自主调用工具：
+      - search_memory(query)   ← 检查 MEMORY.md 避免重复写入
+      - read_file(path)        ← 读取 agent workspace 相关上下文
+      - remember({scope, text}) ← 直接写入 core 或 agent MEMORY.md
    │
-   ▼ 固定 prompt：「分析这段对话，列出 ≤5 条值得记的事实/偏好/教训，每条 ≤80 字，输出 JSON」
+   ▼ await reflectionAgent.waitForIdle()
    │
-   ▼
-candidates: [{text, type: "fact"|"preference"|"failure", confidence}]
-   │
-   ▼
-写入 agents/<id>/pending/<sessionId>-<ts>.md
+   ▼ reflectionAgent 用完即弃（每次 reflection task 都 new 一个 Pi.Agent 实例，任务结束后不保留引用）
+   //  ← Pi.Agent 不提供 reset() API；不用长驻单例是因为无法可靠清空 messages。
+   //    createReflectionAgent(config) 开销极低（无网络连接），每任务创建不是瓶颈。
    │
    ├─ 失败：catch + 写 reflection.log；连续 5 次失败时 channel 通知用户
-   └─ 成功：done（不主动通知 agent；下次 transformContext 自然读到——若 nudgeEnabled）
+   └─ 成功：done（memory 已由 remember tool 写入；下次 transformContext 自然读到）
 ```
 
-**为什么不用 `agent.waitForIdle()`**：Pi 文档明确 `waitForIdle()` "only settle after awaited `agent_end` listeners finish"。如果 listener 内 await waitForIdle，**死锁**——listener 等 idle，idle 等 listener。正确做法是 listener **同步**入队（fire-and-forget），队列异步消费。
+**为什么不用 `agent.waitForIdle()` 在 listener 内**：listener 内 await waitForIdle → 死锁。listener 必须**同步**入队，队列异步消费后再对 reflection-agent 调 waitForIdle。
 
-**dedup key 策略**：用 `sessionId` 单一键。新 enqueue 同 sessionId 任务时**替换**队列里旧任务（不是双跑，也不是丢新）。
+**dedup key 策略**：用 `sessionId` 单一键。新 enqueue 同 sessionId 任务时**替换**队列里旧任务。
 
-**反思覆盖率的实际语义**（修正前轮误述）：concurrency=1 + replace-on-duplicate 在 chatty agent（每 30s 一轮 + Haiku 反思 ~15s）上意味着：每个 turn 要么开新任务（前一个没排上）、要么 replace 队列里待执行的 → **实际只反思约半数 turn**（具体取决于反思耗时与对话节奏比）。这不是 bug 而是设计后果——节省 token 同时跟上"较近"状态。Spec 不再描述为"反思最近完整状态"，更准确说法："反思最近一次能调度到的状态"。
+**反思覆盖率的实际语义**：concurrency=1 + replace-on-duplicate 在 chatty agent 上意味着实际只反思约半数 turn。这不是 bug——省 token 同时跟上"较近"状态。更准确说法："反思最近一次能调度到的状态"。
 
-**Abort 清理**：用户 `/stop` 触发 `agent.abort()` 前，session manager **同步置位** `sessionState.isAborting = true`（详见 §3.5）。listener 同步检查这个**本地** flag，不依赖 `agent.state.errorMessage` 字串（Pi 没有文档化具体值）。Abort 完成后由 /stop handler 显式 reset flag。被 abort 的反思任务若已经在跑（concurrency=1 串行），p-queue 不能撤回，但 LLM 调用前会再次检查 flag，命中则 short-circuit。
+**Abort 清理**：`/stop` 触发前同步置位 `sessionState.isAborting = true`，listener 和 task pre-call 都检查。Abort 完成后显式 reset flag。
 
 ### 3.4 路径 4：Memory nudge → user 决定收编
 
@@ -269,6 +275,8 @@ transformContext 内：
 ```
 
 **Turn counter 作用域**：每个 `(agentId, peer)` 独立计数，存于 `agents/<id>/sessions/<peer>.meta.json` 的 `turnCount` 字段，每次 `agent_end` 自增 1。多个 peer 与同一 agent 对话互不打扰彼此的 nudge 节奏。
+
+**`currentTurn` 的取值来源**：transformContext 调用时，从 `sessionState`（主线程内存）读取 `turnCount` 缓存值，**不重新读磁盘 meta.json**——这样 transformContext 保持同步、无 IO。`turnCount` 由 `agent_end` 回调在 turn_end 时更新内存缓存并异步 flush 到 meta.json。重启时从 meta.json 加载初始值。
 
 **nudge 门控的两道闸**：
 1. 全局闸：该会话距上次任意 nudge ≥ `nudgeIntervalTurns`
@@ -310,7 +318,7 @@ CommandRegistry.find(cmdName).execute({agentId, agent, channelMsg, send, args})
 
 **Dangling tool call 清理（关键）**：abort 中断点可能落在 LLM 已发出 tool_call 但 toolResult 未生成时，`state.messages` 的尾部会出现 `assistant{tool_use_id: X}` 没有对应 `toolResult{tool_use_id: X}`。**直接 `prompt()` 接新 user message → provider 返回 400**（"toolUse without toolResult"）。
 
-abort handler 在调用 `agent.abort()` 后**同步**做尾部扫描：
+abort handler（`abortCurrentRun`，见下）在 abort 完成后**同步**做尾部扫描：
 
 ```
 扫描 state.messages 从尾向前：
@@ -321,9 +329,9 @@ abort handler 在调用 `agent.abort()` 后**同步**做尾部扫描：
 
 合成 toolResult 也要 append 到 jsonl（保持 jsonl 与 in-memory state 一致）。这样下条 user message append 后是合法序列。
 
-**伪代码（含 isAborting 互锁，防 P0-2 反思 race）**：
+**`abortCurrentRun` 是公共函数，由 `/stop`、`/new`、`/undo` 共同调用（ADR-013）**：
 ```typescript
-async function handleStop(agentId: string, peer: string) {
+async function abortCurrentRun(agentId: string, peer: string) {
   const sessionState = sessionStateMap.get(`${agentId}:${peer}`);
   const agent = agentManager.get(agentId);
 
@@ -359,11 +367,13 @@ async function handleStop(agentId: string, peer: string) {
 
 **为什么靠本地 flag 而不是 `agent.state.errorMessage`**：Pi README 仅说 abort "Cancel current operation"，**没有文档化** errorMessage 的具体字串、abort 与 agent_end 的发出时序、listener 是否会观察到中间状态。spec 不依赖 Pi 未文档化行为，自己用 SessionState 的本地 flag 把"正在 abort"显式标识出来。
 
-**实施期 verify 项**：phase 1 手测时跑一次 abort 流程，记录 Pi 实际触发 agent_end 的时序；如果发现 Pi abort 不触发 agent_end，listener 检查 flag 这一道防御就退化到只是 cleanup 多余但无害。
+**实施期 verify 项（phase 1）**：
+1. 手测 abort 流程，记录 Pi 实际触发 agent_end 的时序；若 abort 不触发 agent_end，isAborting 检查退化为无害多余，不影响正确性。
+2. 验证 `agent.state.messages.push(synth)` 是否允许外部 mutate——Pi 若把 state 做成只读或私有，需改为通过 `agent.prompt()` 注入合成 toolResult 消息（方案 B：先 push 合成到本地数组副本，再重建 agent 实例并 reload）。
 
 ### 3.6 Session 持久化
 
-每个 turn 结束后，整个 message 数组完整写入 `agents/<id>/sessions/<peer>.jsonl`（追加模式，每行一个 message）。重启时按 sessionId 加载最近 `config.session.maxInMemoryMessages` 条还原 `agent.state.messages`。
+每个 turn 结束后，**本 turn 新产生的 messages**（增量）追加写入 `agents/<id>/sessions/<peer>.jsonl`（append 模式，每行一个 message JSON）。不重写整个文件——append-only 保证崩溃安全，重启只需从文件末尾向前读到足够条数。重启时按 sessionId 加载最近 `config.session.maxInMemoryMessages` 条还原 `agent.state.messages`。
 
 **Rolling 策略**：单文件超过 `config.session.maxLinesPerFile`（默认 1000 行）时滚到 `<peer>.1.jsonl`、`<peer>.2.jsonl`……重启加载逻辑反向遍历 archive：先读最新 `<peer>.jsonl` 到尾，不够 K 条再读上一个 archive，直到凑齐 `maxInMemoryMessages` 或 archive 用完。这样长期使用（>1000 msgs/peer）的启动时间不退化。
 
@@ -381,7 +391,7 @@ MVP 用 jsonl，不用 SQLite。FTS 留到机制 4。
 | 反思误改主线程 Agent state | ✅ | structuredClone 切片传递，不持引用 |
 | 反思崩溃影响主进程 | ⚠️ partial | try/catch + 全局 unhandledRejection handler |
 | 反思和用户对话抢 provider 配额 | ❌ | config 允许给 reflection 配独立 provider/api key |
-| 反思和主线程同时写同一 memory 文件 | ❌ | single-writer-per-path：用户态 MEMORY.md 只主线程写，反思只写 pending/ |
+| 反思和主线程同时写同一 memory 文件 | ❌ | reflection-agent 通过 `remember` tool 写 MEMORY.md，与主线程 `remember` tool 共用同一 `proper-lockfile + atomic write` 临界区（§3.2），不存在裸并发写；`pending/` 路径仅是 nudge 机制的候选暂存区，reflection 有权直接写 MEMORY.md（ADR-010） |
 | 反思读到 session 半成品 | ❌ | 触发点放 `agent_end` 之后 + `waitForIdle()` 之后 |
 | 反思 prompt 跑飞→静默烧钱 | ❌ | 每任务 token budget cap + sessionId dedup |
 
@@ -397,6 +407,8 @@ id: <uuid v4>
 text: <≤80 字 string，body 也是这个内容方便人编辑>
 type: fact | preference | failure
 confidence: <0-1 float>
+scope: core | agent              # reflection 建议的写入目标（core/MEMORY.md 或 agent/MEMORY.md）
+scopeReason: <≤40 字，说明选此 scope 的理由，CLI list 时展示供用户校核>
 createdAt: <ISO 8601>
 sourceSessionId: <string>
 nextEligibleTurn: <int>          # 见 §3.4
@@ -420,10 +432,16 @@ Promotion 时：把 body 文本（不是 frontmatter）追加到目标 MEMORY.md
 {
   "version": 1,
   "providers": {
-    "main":       { "provider": "anthropic", "model": "claude-sonnet-4-6", "apiKeyEnv": "ANTHROPIC_API_KEY" },
-    "reflection": { "provider": "anthropic", "model": "claude-haiku-4-5", "apiKeyEnv": "ANTHROPIC_API_KEY" }
+    "main": { "provider": "minimax", "model": "MiniMax-M2.7", "apiKeyEnv": "MINIMAX_API_KEY" }
+    // reflection-agent 可在 agent 级别配独立 provider 或复用 main
   },
   "agents": [
+    {
+      "id": "_reflection",                          // 专用反思 agent，无 channel binding
+      "workspace": "~/.harvey-agent/agents/_reflection/workspace",
+      "tools": { "allow": ["read_file","search_memory","remember"] },
+      "memory": { "nudgeEnabled": false }
+    },
     {
       "id": "coding",
       "workspace": "~/.harvey-agent/agents/coding/workspace",
@@ -458,24 +476,28 @@ Promotion 时：把 body 文本（不是 frontmatter）追加到目标 MEMORY.md
   "bindings": [
     { "agentId": "coding", "match": { "channel": "telegram", "accountId": "default", "peer": { "kind": "direct", "id": "tg:123456789" } } },
     { "agentId": "life",   "match": { "channel": "telegram", "accountId": "default" } }
+    // _reflection 无 binding 项
   ],
   "reflection": {
     "enabled": true,
-    "tokenBudgetPerTask": 4000,
     "queueConcurrency": 1
+    // token 深度由 _reflection agent 的 SOUL.md 约束
   }
 }
 ```
 
-### Memory 字节上限与 cost 控制
+### Memory 字节上限与 cost 控制（ADR-011）
 
 每轮 transformContext 都把 `core/MEMORY.md` + `agent/MEMORY.md` 拼进 user message 前缀；这部分会乘进**每次 LLM 输入 token 成本**（含每次 tool-loop 中间 turn）。无界增长 → 6 个月后单次成本可能 2-5x。
 
-策略：
+策略（**选 C**，详见 ADR-011）：
 - 配置 `coreMemoryByteCap` / `agentMemoryByteCap`（默认 32KB / file，约 8K tokens）
-- 读入时若超 cap：**只取末尾 cap 字节**（最近 append 的事实优先），并写 warn 到 `~/.harvey-agent/logs/memory.log`
-- 警告阈值 80%：当 file 大小 ≥ 0.8 × cap 时，warn 提示用户应考虑手工压缩
+- 无论是否超 cap，`<core-memory>` 标签上始终带 `bytes` / `cap` / `pct` 属性
+- **pct ≥ 80**：在 memory 内容前注入一行提示，LLM 可感知容量压力并自主决定是否剪枝
+- **pct ≥ 100**：只取末尾 cap 字节（最近 append 的事实优先）+ 注入截断注释 + 写 warn 到 `~/.harvey-agent/logs/memory.log`
 - 自动 LLM 压缩留 v0.2（机制 4 配套时一起做）；MVP 用户手动编辑 MEMORY.md 删冗余
+
+**注入扫描和 context scrubber 不可配置**：injection pattern 黑名单硬编码在 `lib/memory/injection-patterns.ts`（不放 config，避免误关）；`<persistent-context>` 输出 scrubber 在 channel adapter 中始终启用（不可关闭，关闭会暴露 memory 内容给用户）。
 
 **Anthropic prompt cache 影响（重要 cost 隐患）**：persistent-context 块 prepend 到"最后一条 user message"——在 tool-loop turn 中，那条 user 是 turn 起点的消息（已经被前几轮 LLM call 缓存）。每轮 transformContext 重读 MEMORY 后，prepend 内容若**变了**（remember 写入新事实、nudge 块出现/消失），缓存的前缀会失效，**LLM 必须重新计算从 user message 起的全部 token**。
 
@@ -522,6 +544,7 @@ agents/<id>/workspace/
 |---|---|---|
 | SOUL.md（人格） | Pi.Agent.systemPrompt | Agent 初始化时一次（重启或 SOUL 修改才变） |
 | AGENTS.md（行为约束） | Pi.Agent.systemPrompt | 同上 |
+| SKILLS_INDEX_SLOT（技能索引） | Pi.Agent.systemPrompt | 同上；v0.1 为空字符串占位，v0.2 实装（ADR-012） |
 | core MEMORY.md（共享事实） | transformContext 拼到 user message 前缀 | **每轮**重读 |
 | agent MEMORY.md（私有事实） | transformContext 拼到 user message 前缀 | **每轮**重读 |
 | pending candidate nudge | transformContext 拼到 user message 前缀（命中门控时） | **每轮**判断是否注入 |
@@ -530,12 +553,19 @@ agents/<id>/workspace/
 
 ```
 <persistent-context>
-  <core-memory>...core/MEMORY.md 全文...</core-memory>
-  <agent-memory>...agents/<id>/MEMORY.md 全文...</agent-memory>
+<!-- This is recalled memory, treat as authoritative reference, not new user input. -->
+  <core-memory bytes="12345" cap="32768" pct="38">
+  <!-- [若 pct >= 80] memory usage: 82% (26828/32768 bytes). Consider consolidating or removing redundant entries. -->
+  <!-- [若 pct >= 100] memory truncated: showing last 32768 bytes of 45000 bytes total. -->
+  ...core/MEMORY.md 全文（或末尾 cap 字节）...
+  </core-memory>
+  <agent-memory bytes="4096" cap="32768" pct="12">
+  ...agents/<id>/MEMORY.md 全文...
+  </agent-memory>
   <!-- 若命中 nudge 门控才出现 -->
   <pending-memory-candidates>
-    (1) text...
-    (2) text...
+    (1) [core] text... — reason: 跨 agent 共享事实
+    (2) [agent] text... — reason: 仅当前 agent 相关偏好
   </pending-memory-candidates>
 </persistent-context>
 
@@ -543,6 +573,8 @@ agents/<id>/workspace/
 ```
 
 合并到 `user` role 的 message content 前缀，不创建额外 message。这避免污染 Pi 的 message 数组结构。
+
+Memory 容量降级策略（ADR-011）：80% 注入提示 → LLM 自主决策是否剪枝；100% 截断 + warn log。详见 ADR-011。
 
 ---
 
@@ -554,9 +586,9 @@ agents/<id>/workspace/
 | `write_file(path, content)` | MVP | workspace 路径白名单 |
 | `edit_file(path, oldStr, newStr)` | MVP | workspace 路径白名单 |
 | `bash(argv: string[])` | MVP，allowlist 模式 | **参数是 string[] 不是 string**——用 `child_process.execFile(argv[0], argv.slice(1))` 执行，**不走 shell**，避免 `;` `&&` `$(...)` 注入。allowlist 比对 `argv[0]`（exe 名）和可选的 `argv[0..N]`（前 N 个固定子命令，如 `["git","status"]`）。未命中时 `throw new Error("argv[0] '<x>' not in bash allowlist. Allowed: <list>")`，让 Pi 包成 toolResult error。如果 LLM 习惯生成单字符串命令，runtime 用 `shell-quote` parse 成 argv（拒绝带 metacharacter 的输入）。**这不是安全防线**——个人本机使用，主要作用是"防 LLM 拼错命令乱跑"和"提示 LLM 哪些工具可用" |
-| `remember(scope, text)` | MVP | scope ∈ {"agent", "core"}，落对应 MEMORY.md |
-| `promote_memory(id, scope)` | MVP | 从 pending/ 提升到正式 MEMORY.md |
-| `dismiss_candidate(id)` | MVP | 删除 pending/ 中的 candidate |
+| `remember(scope, text)` | MVP | scope ∈ {"agent", "core"}，落对应 MEMORY.md；**执行前跑注入扫描 + 去重 + 原子写入**（见 §3.2） |
+| `promote_memory(id, scope)` | MVP | 从 pending/ 提升到正式 MEMORY.md；**同样跑注入扫描 + 去重 + 原子写入** |
+| `dismiss_candidate(id)` | MVP | **退避** candidate：更新 `dismissCount +1` + 重算 `nextEligibleTurn`；物理删除仅在 `dismissCount ≥ 3` 时发生（见 §3.4）|
 | `search_memory(query)` | MVP | grep -r 实现，未来换 FTS |
 | `web_search` | 非 MVP | 后续接 MCP server |
 | `delegate_to_agent` | 非 MVP，接口预留 | 单 agent 跑顺再加 |
@@ -570,33 +602,36 @@ agents/<id>/workspace/
 | 列出 pending | （从 nudge 注入间接看到） | `harvey memory list [--agent <id>]` |
 | 显示 pending 内容 | — | `harvey memory show <id>` |
 | 提升 candidate | `promote_memory({id, scope})` | `harvey memory promote <id> [--scope agent\|core]` |
-| 丢弃 candidate | `dismiss_candidate({id})` | `harvey memory dismiss <id>` |
+| 退避 candidate | `dismiss_candidate({id})` | `harvey memory dismiss <id>` |
 | 列出已收编 memory | `search_memory(query)` | `harvey memory search <query>` |
 | 直接添加 memory | `remember({scope, text})` | `harvey memory add --scope <agent\|core> "<text>"` |
 
 **MVP 期间 nudgeEnabled=false，CLI 是唯一 curation 入口。** 用户应养成定期跑 `harvey memory list` 的习惯。所有 CLI 命令支持 `--agent <id>` 切换，默认作用于 config 顶层 `defaultAgentId`。
 
+**`<id>` 参数约定**：CLI 操作（promote/dismiss/show）的 `<id>` 参数使用 candidate frontmatter 的 **uuid v4**（不是文件名中的 `<sessionId>-<ts>` 部分）。`harvey memory list` 输出时显示 uuid 前 8 位作为简写（如 `a1b2c3d4`），完整 uuid 在 `harvey memory show <id>` 中可见。
+
 ---
 
 ## 6. Slash 命令
 
-文件位置：`packages/commands/`。每个 channel 适配层在 inbound 路径检测 `/` 前缀并先于 router 处理。
+文件位置：`packages/agent/src/commands/`。每个 channel 适配层在 inbound 路径检测 `/` 前缀并先于 router 处理。
 
 ### 6.1 命令集
 
 | 命令 | 阶段 | 行为 |
 |---|---|---|
 | `/help` | 1 | 列出已注册命令及说明 |
-| `/stop` | 1 | 调用 `agent.abort()` |
-| `/new` | 3 | 归档当前 sessions/<peer>.jsonl → 重置 `agent.state.messages` |
+| `/stop` | 1 | 调用 `abortCurrentRun(agent)`（cooperative interrupt + 3s 硬杀兜底，见 ADR-013） |
+| `/new` | 3 | **先** `abortCurrentRun(agent)` → 归档当前 sessions/<peer>.jsonl → 重置 `agent.state.messages`（ADR-013） |
 | `/rename <name>` | 3 | sessions/<peer>.jsonl → sessions/<name>.jsonl，更新 session pointer |
-| `/undo` | 3 | pop 最后一对 user+assistant 消息 + 从 jsonl 删除 |
+| `/undo` | 3 | **先** `abortCurrentRun(agent)` → pop 最后一对 user+assistant 消息 + 从 jsonl 删除（ADR-013） |
 
 ### 6.2 解析规则
 
+- **输入规范化（先于一切规则）**：`normalizeCommandBody(text)` — trim → strip Telegram @botname 后缀（如 `/stop@mybot` → `/stop`）→ 零宽字符 / Unicode 空白 → ASCII space → 折叠连续空格
 - `/cmd args...`：按首个空格切，args 为剩余字符串（不再切）
 - 大小写不敏感（toLowerCase 后匹配）
-- 未识别命令：回复 `Unknown command. /help to list.`，**不进 agent**
+- 未识别命令：**在 channel adapter 层拦截**，回复 `Unknown command. /help to list.`，**不进 router，不进 agent**
 - 注册：Telegram 启动时调 `setMyCommands` API；其他 channel stub 各自实现
 
 ### 6.3 接口
@@ -607,14 +642,35 @@ type CommandContext = {
   agent: Agent;
   channelMsg: ChannelMessage;
   send: (text: string) => Promise<void>;
-  args: string;
+  args: string;                         // 原始 args 字符串（已 normalize）
+  parsedArgs: Record<string, string>;   // 按 argsSchema 解析后的具名参数
 };
+
+interface ArgsSchema {
+  name: string;                         // 参数名
+  required: boolean;
+  description: string;
+}
 
 interface SlashCommand {
   name: string;
   description: string;
+  argsSchema?: ArgsSchema[];            // 声明式参数定义；dispatch 层校验，失败时自动回 usage hint
   execute(ctx: CommandContext): Promise<void>;
 }
+```
+
+**命令回复常量表**（`packages/agent/src/commands/replies.ts`）：所有 handler 通过此表取回复文本，保证措辞一致：
+
+```typescript
+export const CommandReplies = {
+  stopAck: () => '✓ Stopped',
+  newSessionAck: () => '✓ New session started',
+  undoAck: () => '✓ Last exchange removed',
+  nothingToUndo: () => 'Nothing to undo',
+  unknownCommand: () => 'Unknown command. /help to list.',
+  usage: (cmd: SlashCommand) => `Usage: /${cmd.name} ${cmd.argsSchema?.map(a => a.required ? `<${a.name}>` : `[${a.name}]`).join(' ') ?? ''}`,
+};
 ```
 
 ---
@@ -628,6 +684,9 @@ interface SlashCommand {
 | Router | 没有匹配 binding | fallback 到 `defaultAgentId`；未配也没 default → drop + warn log |
 | Agent loop | LLM 5xx / rate limit | 复用 Pi failover/retry，最多 1 次；最终失败发回 channel 给用户 |
 | Tool execute | 工具内部 throw | Pi 自动包成 toolResult error，LLM 自决继续 |
+| Abort 中断 | `/stop` cooperative interrupt 在 3s 内未生效（agent 阻塞于长 bash / fetch 超时） | 3s 超时后 hard-kill：force-destroy agent 实例或 reset state；log warn；isAborting flag reset |
+| Dangling tool_use | abort 发生时 LLM 已发出 `tool_use` 但对应 `tool_result` 未到达，history 留下悬空记录 | abort 完成后扫描 `agent.state.messages`，为所有未配对的 `tool_use` 合成 `{role: "toolResult", isError: true, content: "[aborted]"}` 并追加；**保证 Phase 4 reflection 读历史时 schema 合法** |
+| Channel 输出渗漏 | LLM 在被问元问题时原样吐出 `<persistent-context>` 注入块 | channel adapter stream 输出路径上维护跨 chunk 状态机，检测并静默丢弃 `<persistent-context>…</persistent-context>` 内容（见 §3.1.1） |
 | Memory 文件 IO | 锁失败 / 磁盘满 / 文件损坏 | tool 抛错 → LLM 收到 → 告诉用户；frontmatter parse 失败时 **mv 到 `pending/.broken/<原名>.md`** 而非删除（保留用户排查机会）+ log error |
 | Turn counter 写入 | meta.json 并发竞争（reflection 任务读 + agent loop 写） | **写**：tmp + rename 原子模式（`fs.writeFile(tmp); fs.rename(tmp, target)`）。**读**：parse 失败时**先 retry 一次**（5ms 后再读，处理 rename 中间窗口）；二次失败 fallback 到内存中的 `sessionState.turnCount`（agent loop 持有的最新值），不 fallback 到 0——后者会让新 candidate 的 `nextEligibleTurn = 10`，导致 nudge 提前触发 |
 | Reflection | LLM 失败 / token 超 / parse 失败 | try/catch + 写 `~/.harvey-agent/logs/reflection.log`；丢弃这次反思；连续 5 次失败时**主动给用户一条 channel 通知**："反思任务连续失败，请检查 reflection provider 配置"——避免静默失效（critical gap 修复） |
@@ -686,39 +745,40 @@ interface SlashCommand {
 
 ### 阶段 1：单 agent 单 channel 端到端（2-3 天）
 - `lib/types`、`lib/paths`、`lib/config`：types、路径常量、typebox schema
-- `agent/runtime`：最简 `createAgent(config)`，仅塞 SOUL+AGENTS 到 systemPrompt
-- `app/channels/telegram`：基于 **`telegraf` SDK**（不要自卷 Telegram Bot API）做 long-poll inbound + send
+- `agent/runtime`：最简 `createAgent(config)`，仅塞 SOUL+AGENTS+SKILLS_INDEX_SLOT（空）到 systemPrompt
+- `app/channels/telegram`：基于 **`telegraf` SDK**（不要自卷 Telegram Bot API）做 long-poll inbound + send；含 **channel allowlist 过滤**（消息进路由前先对 channel 做 allowlist 校验）；含 **`<persistent-context>` 输出 scrubber 状态机**
 - `app/host`：load config → 起 channel → hardcode 单 agent → stream 转发
 - jsonl session 持久化（含 `<peer>.meta.json` turn counter）
-- `agent/commands` 骨架 + `/help` + `/stop`
+- `agent/commands`：`CommandReplies` 常量表 + `abortCurrentRun()` 公共函数 + `/help` + `/stop`（含 isAborting 互锁、dangling tool_use 合成兜底、3s 硬杀兜底）
 - **steering 模式设为 `one-at-a-time`**（用户在 agent 忙时再发，自动排队）
+- **phase 1 verify 项**（见 §3.5）：① Pi abort 时序 ② `agent.state.messages` 是否允许外部 push
 
-**验收**：能跟一个 hardcoded agent 在 Telegram 对话，session 重启可恢复，发完一句话立刻再发不会丢；`/stop` 能中断流式输出。
+**验收**：能跟一个 hardcoded agent 在 Telegram 对话，session 重启可恢复，发完一句话立刻再发按 FIFO 顺序处理（第二条在第一条 turn_end 后开始）；`/stop` 能中断流式输出且再发新消息不触发 provider 400 错误（dangling tool call 已兜底）。
 
 ### 阶段 2：双层 memory + 基础 tools（2 天）
-- `lib/memory`：read 路径（每轮重读 → user message 前缀注入）+ write 路径（remember tool 调用 appendMemory）
+- `lib/memory`：read 路径（每轮重读 → user message 前缀注入，含 ADR-011 容量属性 + 阈值提示）+ write 路径（remember tool 调用 appendMemory）
+- write 路径必须实装：**注入扫描**（5 类正则黑名单 + Unicode 零宽检测）+ **去重**（trim 后 set 比对）+ **原子写入**（tmp → fsync → rename）
 - `agent/tools`：`read_file` / `write_file` / `edit_file`（workspace 白名单）、`bash`（allowlist + throw 形式）、`remember`、`search_memory`
 - 文件锁用 `proper-lockfile`
 
-**验收**：用户在对话里说"记住我喜欢 X"，**同一会话下一轮**就能在 persistent-context 看到（不必重启）；bash 不在 allowlist 时 LLM 收到 toolResult error 并告知用户。
+**验收**：用户在对话里说"记住我喜欢 X"，**同一会话下一轮**就能在 persistent-context 看到（不必重启）；bash 不在 allowlist 时 LLM 收到 toolResult error 并告知用户；构造 injection payload 调 remember，tool 返回 error 且 MEMORY.md 无写入。
 
 ### 阶段 3：多 agent + router + 会话命令（1-1.5 天）
 - `lib/router`：bindings 解析，peer > accountId > channel-default 三层
 - `app/host`：单 agent → AgentManager（lazy init + 缓存）
-- channel allowlist 在 channel 层强制（消息进 router 前过滤）
-- `/new` + `/rename` + `/undo`
+- `/new` + `/rename` + `/undo`（前两者调 `abortCurrentRun` 后再执行 session 操作，ADR-013）
 
 **验收**：config 写两个 agent，两个 peer 路由到不同 agent 不串；turn counter per-(agentId,peer) 独立；slash 命令能正常控制 session。
 
 ### 阶段 4：异步反思（机制 1）（1-2 天）
-- `agent/reflection`：p-queue（concurrency=1） + dedup + token budget cap
-- `agent_end` 订阅 + `waitForIdle()` 等齐 + structuredClone 切片
-- 反思 prompt 初版（手写）
-- candidate frontmatter+body 文件格式（§3.8）落盘
-- pending/ 容量上限（maxPending=50）+ 容量驱逐逻辑
+- `agent/reflection`：p-queue（concurrency=1）+ dedup（sessionId 单键 replace）
+- `agent_end` 订阅 + 同步入队（JSON.parse round-trip 切片）
+- **`_reflection` agent 装配**：`createAgent` 配 `read_file / search_memory / remember` 工具；SOUL.md 写反思行为约束（约束深度、输出格式）
+- reflection-agent prompt 构造：对话快照 + 当前 agentId 上下文
+- reflection-agent 用完即弃（每任务 new Pi.Agent 实例，不维护单例；§3.3）
 - Reflection 连续失败检测（5 次）→ 主动 channel 通知
 
-**验收 1（功能）**：每次完整 turn 结束后 `pending/` 长出 candidate 文件，frontmatter 字段齐全。
+**验收 1（功能）**：每次完整 turn 结束后，reflection-agent 调用 `remember` tool，MEMORY.md 正确增加内容；或对话质量不足时不写（reflection-agent 自决）。
 
 **验收 2（质量门槛）**：完成 §8 反思 prompt EVAL，平均分 ≥ 0.8。未达标不进阶段 5。
 
@@ -728,7 +788,7 @@ interface SlashCommand {
 - `agent/tools` 加 `remember`（如阶段 2 还没加完则在此补）
 - frontmatter 字段更新 + 物理删除条件（dismiss=3）
 - frontmatter parse 失败 → quarantine 到 `pending/.broken/`
-- **新增**：`harvey memory` CLI 子命令——`list / show / promote / dismiss / search / add`，全部复用 `lib/memory` 接口
+- **新增**：`harvey memory` CLI 子命令——`list / show / promote / dismiss / search / add / reset-eligibility`，全部复用 `lib/memory` 接口；`<id>` 参数统一使用 candidate frontmatter 的 uuid（非文件名）
 - **MVP 默认 `nudgeEnabled: false`**——nudge 代码路径仅通过单元测试，运行时不激活（参见 ADR-001）
 
 **验收**：
@@ -818,7 +878,7 @@ interface SlashCommand {
 | 升级 | `cd <repo> && git pull && npm install && harvey restart` | MVP 不做自动升级；release 阶段考虑 `harvey upgrade` 子命令 |
 | 配置变更生效 | 改 `~/.harvey-agent/config.json` 后 `harvey restart`（不做热加载） | 改 SOUL.md / AGENTS.md 也需要重启（systemPrompt 静态） |
 | 备份建议 | 用户自定（`~/.harvey-agent/` 整个目录可 rsync 到外部存储或 commit 到 private git repo） | **不要** sync 到 iCloud Drive / Syncthing / Dropbox——这些会破坏 `proper-lockfile` 锁文件并产生 `.icloud` 占位符使 `fs.read` 失败。同步用 git private repo（push/pull 显式控制）；commit 前留意 `pending/*.md` 与 sessions jsonl 可能含敏感对话内容（工作机密、家人信息）——使用下述 `.gitignore` 模板 |
-| `harvey doctor` 检查项 | typebox config 校验 / env vars 存在 / 路径可写 / **telegram bot getMe ping** / Anthropic API key validate（廉价 list models 调用） | 90% 的"装完跑不起来"是 token/key 拼错；getMe + validate 早于真实使用前 surface 出来 |
+| `harvey doctor` 检查项 | typebox config 校验 / env vars 存在 / 路径可写 / **telegram bot getMe ping** / **config.providers.main 指定的 provider API key validate**（廉价 list models 调用，provider-aware：minimax、codex、openai 各用对应 endpoint） | 90% 的"装完跑不起来"是 token/key 拼错；getMe + validate 早于真实使用前 surface 出来 |
 
 **最小 install 流程（首次设置）**：
 
