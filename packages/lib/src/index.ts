@@ -6,3 +6,5 @@ export { paths } from "./paths/paths.js";
 export * from "./session/jsonl.js";
 export * from "./session/turn-counter.js";
 export * from "./types/index.js";
+export * from "./memory/memory.js";
+export * from "./memory/injection-patterns.js";
