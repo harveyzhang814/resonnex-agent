@@ -86,12 +86,13 @@ crashes/<ts>.log
 
 ## 测试索引
 
-| 类型 | 索引文件 | 使用场景 |
-|------|----------|----------|
-| 单元 / Component | [`docs/reference/unit-tests.md`](docs/reference/unit-tests.md) | 开发某模块时，按包/模块名定位测试文件 |
-| 集成 / E2E | [`docs/reference/integration-tests.md`](docs/reference/integration-tests.md) | 验证完整流程时，按场景定位集成测试 |
+| 类型 | 文件 | 使用场景 |
+|------|------|----------|
+| 单元 / Component 索引 | [`docs/reference/unit-tests.md`](docs/reference/unit-tests.md) | 开发某模块时，按包/模块名定位测试文件 |
+| 集成 / E2E 索引 | [`docs/reference/integration-tests.md`](docs/reference/integration-tests.md) | 验证完整流程时，按场景定位集成测试 |
+| 测试规范 | [`docs/reference/testing.md`](docs/reference/testing.md) | 测试金字塔、隔离模式、faux provider、EVAL 协议 |
 | 手测方案 | [`docs/superpowers/manual-test-plan.md`](docs/superpowers/manual-test-plan.md) | 需真实 Telegram/LLM 的 case |
-| 测试结构规范 | [`docs/reference/test-structure.md`](docs/reference/test-structure.md) | 新增测试文件时的目录和命名规则 |
+| 目录结构规范 | [`docs/reference/test-structure.md`](docs/reference/test-structure.md) | 新增测试文件时的目录和命名规则 |
 
 ## 文档
 
