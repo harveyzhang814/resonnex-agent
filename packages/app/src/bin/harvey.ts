@@ -1,6 +1,10 @@
 #!/usr/bin/env -S npx tsx
 // borrow-from: pi/packages/coding-agent/src/cli (subcommand dispatch); dropped: Commander, yargs
 // dropped: all subcommands except doctor (phase 1+)
+import { loadEnvFile, paths } from "@harvey-agent/lib";
+
+// Load ~/.harvey-agent/.env before any subcommand; shell-set vars take priority.
+loadEnvFile(paths.envFile());
 
 const sub = process.argv[2];
 

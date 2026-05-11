@@ -28,4 +28,5 @@ export const paths = {
 	logsDir: () => join(home(), "logs"),
 	logFile: (subsystem: string) => join(home(), "logs", `${subsystem}.log`),
 	crashesDir: () => join(home(), "crashes"),
+	envFile: () => join(home(), ".env"),
 };
