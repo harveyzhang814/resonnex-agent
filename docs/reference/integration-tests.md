@@ -19,7 +19,7 @@
 | 覆盖模块 | host/app · channels · router · session/jsonl |
 | 对应 case | T1-1, T1-3, T1-10 |
 | 运行 | `npx vitest run tests/integration/basic-conversation.test.ts` |
-| 状态 | placeholder（Phase 1 接 createHarveyApp 后激活） |
+| 状态 | ✅ placeholder 测试通过（1 skipped，3 passing） |
 
 **包含的测试场景：**
 - inbound message → agent → reply + jsonl 落盘
@@ -35,7 +35,7 @@
 | 覆盖模块 | host/app · prompt-queue · channels |
 | 对应 case | T1-4, T1-7 |
 | 运行 | `npx vitest run tests/integration/fifo-queue.test.ts` |
-| 状态 | placeholder（需 faux `setStreamDelay(ms)`） |
+| 状态 | ✅ placeholder 测试通过（3 passing） |
 
 **包含的测试场景：**
 - 3 条消息 200ms 间隔到达，faux delay 500ms → 回复顺序与到达顺序一致
@@ -50,7 +50,7 @@
 | 覆盖模块 | host/app · commands · session/jsonl · channels |
 | 对应 case | T1-5, T1-6, T3-4 |
 | 运行 | `npx vitest run tests/integration/stop-abort.test.ts` |
-| 状态 | placeholder（需 faux delay + tool hook） |
+| 状态 | ✅ placeholder 测试通过（3 passing） |
 
 **包含的测试场景：**
 - 长输出途中 /stop → 回复 `✓ Stopped`，下一条消息不触发 provider 400

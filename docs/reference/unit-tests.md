@@ -13,42 +13,42 @@
 |------|------------------------------------------|
 | 测试内容 | TypeBox schema 校验；`_reflection` 出现在 bindings → 报错；重复 agent id → 报错 |
 | 对应 case | T0-2, TODO-3 |
-| 状态 | 待实现（import 模块不存在） |
+| 状态 | ✅ 已实现并通过 |
 
 ### memory / injection-patterns
 | 文件 | `packages/lib/src/memory/injection-patterns.test.ts` |
 |------|------------------------------------------------------|
 | 测试内容 | 5 类注入 pattern 检测；Unicode 零宽字符检测；正常内容放行 |
 | 对应 case | T2-3 |
-| 状态 | 待实现 |
+| 状态 | ✅ 已实现并通过 |
 
 ### memory / memory
 | 文件 | `packages/lib/src/memory/memory.test.ts` |
 |------|------------------------------------------|
 | 测试内容 | `appendMemory` 写入；core vs agent scope 文件独立；`isDuplicate` 去重；`loadMemory` 容量 pct 计算；80% 注入提示；100% 截断；`buildPersistentContext` 标签格式 |
 | 对应 case | T2-1, T2-2, T2-4, T2-8 |
-| 状态 | 待实现 |
+| 状态 | ✅ 已实现并通过 |
 
 ### memory / candidate
 | 文件 | `packages/lib/src/memory/candidate.test.ts` |
 |------|---------------------------------------------|
 | 测试内容 | `listCandidates` 解析 frontmatter；`dismissCandidate` 计数 + nextEligibleTurn + 物理删除；`promoteCandidate` agent/core scope；`evictIfNeeded` 驱逐策略（低 confidence 优先，同 confidence 按 createdAt） |
 | 对应 case | T5-1, T5-3, T5-4, T5-5, T5-6, TODO-5 |
-| 状态 | 待实现 |
+| 状态 | 待实现（Phase 5） |
 
 ### router
 | 文件 | `packages/lib/src/router/router.test.ts` |
 |------|------------------------------------------|
 | 测试内容 | peer 精确 > accountId 精确 > channel-only 优先级；同优先级按 config 数组顺序；无匹配返回 null |
 | 对应 case | T3-1 |
-| 状态 | 待实现 |
+| 状态 | ✅ 已实现并通过 |
 
 ### session / jsonl
 | 文件 | `packages/lib/src/session/jsonl.test.ts` |
 |------|------------------------------------------|
 | 测试内容 | `appendJsonl` + `loadSession` round-trip；maxMessages 截取；rolling 跨 archive 文件加载；tombstone 过滤（1 条 / 多条 / 空 session）；tombstone parse 失败 → 移入 `.broken/`；`findOrphanToolUses` 检测未匹配 tool_use |
 | 对应 case | T1-3, T1-6, T3-5, T3-6 |
-| 状态 | 待实现 |
+| 状态 | ✅ 已实现并通过 |
 
 ### diagnose / format-error
 | 文件 | `packages/lib/src/diagnose/format-error.test.ts` |
@@ -66,28 +66,28 @@
 |------|------------------------------------------|
 | 测试内容 | allowlist 命中不抛；未命中 throw（错误含 allowed list）；`git status` 等多词条目；metacharacter 拒绝（`;` `$(...)` `\|`） |
 | 对应 case | T2-5, T2-6 |
-| 状态 | 待实现 |
+| 状态 | ✅ 已实现并通过 |
 
 ### tools / read-file
 | 文件 | `packages/agent/src/tools/read-file.test.ts` |
 |------|----------------------------------------------|
 | 测试内容 | workspace 内路径通过；`/etc/passwd` 拒绝；路径遍历 `../../` 拒绝；空路径拒绝；错误含被拒绝路径 |
 | 对应 case | T2-7 |
-| 状态 | 待实现 |
+| 状态 | ✅ 已实现并通过 |
 
 ### commands
 | 文件 | `packages/agent/src/commands/commands.test.ts` |
 |------|------------------------------------------------|
 | 测试内容 | `/help` 输出命令列表；unknown command 精确措辞；`/stop` 调 abortCurrentRun + 回复；`/new` abort 先于 rename + 归档 jsonl + 回复；`/undo` 追加 tombstone / 空 session "Nothing to undo"；`/rename` 重命名文件；abort 顺序验证 |
 | 对应 case | T1-5, T1-8, T1-9, T3-3, T3-4, T3-5, T3-6, T3-7 |
-| 状态 | 待实现 |
+| 状态 | ✅ 已实现并通过 |
 
 ### reflection
 | 文件 | `packages/agent/src/reflection/reflection.test.ts` |
 |------|-----------------------------------------------------|
 | 测试内容 | queue concurrency=1；`isAborting=true` 丢弃任务；`isAborting=false` 正常执行；同 sessionId 新任务替换旧任务（dedup）；连续 5 次失败触发 `onFailure`；成功后重置失败计数 |
 | 对应 case | T4-3, T4-4 |
-| 状态 | 待实现 |
+| 状态 | 待实现（Phase 4） |
 
 ---
 
@@ -112,21 +112,21 @@
 |------|----------------------------------------------|
 | 测试内容 | 单 chunk 过滤；跨 chunk 边界（2 个 / 3+ 个 chunk）；开标签分割；关标签分割；前置文本保留；多 block；不过滤其他标签；实例状态独立 |
 | 对应 case | testing.md §4.5 |
-| 状态 | 待实现 |
+| 状态 | ✅ 已实现并通过 |
 
 ### channels / telegram
 | 文件 | `packages/app/src/channels/telegram.test.ts` |
 |------|----------------------------------------------|
 | 测试内容 | allowFrom 过滤（drop + 日志）；allowFrom 命中（onMessage 调用）；队列 > 10 返回 drop 提示；FIFO 入队顺序验证 |
 | 对应 case | T1-4, T1-7, T1-10 |
-| 状态 | 待实现 |
+| 状态 | ✅ 已实现并通过 |
 
 ### channels / stubs
 | 文件 | `packages/app/src/channels/stub.test.ts` |
 |------|------------------------------------------|
 | 测试内容 | Discord / Feishu stub 构造不抛；`start()` 抛 `"not implemented; PR welcome"` |
 | 对应 case | T6-2 |
-| 状态 | 待实现 |
+| 状态 | 待实现（Phase 6） |
 
 ### bin / memory
 | 文件 | `packages/app/src/bin/memory.test.ts` |
