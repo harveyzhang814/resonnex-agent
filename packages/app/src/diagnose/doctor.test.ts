@@ -11,7 +11,7 @@ describe("runDoctor", () => {
 		vi.spyOn(console, "log").mockImplementation((msg: string) => {
 			logs.push(msg);
 		});
-		vi.spyOn(process, "exit").mockImplementation((_code?: number) => {
+		vi.spyOn(process, "exit").mockImplementation((_code?: string | number | null): never => {
 			throw new Error("process.exit called");
 		});
 
@@ -26,7 +26,7 @@ describe("runDoctor", () => {
 		vi.spyOn(console, "log").mockImplementation((msg: string) => {
 			logs.push(msg);
 		});
-		vi.spyOn(process, "exit").mockImplementation(() => {
+		vi.spyOn(process, "exit").mockImplementation((_code?: string | number | null): never => {
 			throw new Error("process.exit called");
 		});
 
@@ -40,7 +40,7 @@ describe("runDoctor", () => {
 	});
 
 	it("does not call process.exit when node >= 20", async () => {
-		const exitSpy = vi.spyOn(process, "exit").mockImplementation(() => {
+		const exitSpy = vi.spyOn(process, "exit").mockImplementation((_code?: string | number | null): never => {
 			throw new Error("process.exit called unexpectedly");
 		});
 		vi.spyOn(console, "log").mockImplementation(() => {});
