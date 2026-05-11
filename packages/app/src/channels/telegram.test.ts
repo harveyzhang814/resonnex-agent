@@ -70,4 +70,49 @@ describe("TelegramChannel", () => {
 		expect(incoming[0].peer.kind).toBe("group");
 		expect(incoming[0].peer.id).toBe("tg:-100");
 	});
+
+	it("send() passes correct numeric ID for direct peer", async () => {
+		const sendMessage = vi.fn().mockResolvedValue(undefined);
+		const fakeBot = {
+			on: vi.fn(),
+			launch: vi.fn().mockResolvedValue(undefined),
+			stop: vi.fn(),
+			telegram: { sendMessage, getMe: vi.fn() },
+		};
+		const ch = new TelegramChannel({ accountId: "default", botToken: "x", allowFrom: [] }, fakeBot as any);
+		await ch.send({ kind: "direct", id: "tg:42" }, "hello");
+		expect(sendMessage).toHaveBeenCalledWith(42, "hello");
+	});
+
+	it("send() passes negative numeric ID for group peer", async () => {
+		const sendMessage = vi.fn().mockResolvedValue(undefined);
+		const fakeBot = {
+			on: vi.fn(),
+			launch: vi.fn().mockResolvedValue(undefined),
+			stop: vi.fn(),
+			telegram: { sendMessage, getMe: vi.fn() },
+		};
+		const ch = new TelegramChannel({ accountId: "default", botToken: "x", allowFrom: [] }, fakeBot as any);
+		await ch.send({ kind: "group", id: "tg:-1001234567890" }, "hello group");
+		expect(sendMessage).toHaveBeenCalledWith(-1001234567890, "hello group");
+	});
+
+	it("allowFrom empty permits all incoming messages", async () => {
+		const onSpy = vi.fn();
+		const fakeBot = {
+			on: onSpy,
+			launch: vi.fn().mockResolvedValue(undefined),
+			stop: vi.fn(),
+			telegram: { sendMessage: vi.fn(), getMe: vi.fn() },
+		};
+		const ch = new TelegramChannel({ accountId: "default", botToken: "x", allowFrom: [] }, fakeBot as any);
+		const incoming: any[] = [];
+		await ch.start(async (m) => {
+			incoming.push(m);
+		});
+
+		const cb = onSpy.mock.calls.find((c) => c[0] === "message")![1];
+		await cb({ message: { chat: { id: 999, type: "private" }, text: "hi", from: { id: 999 } } });
+		expect(incoming).toHaveLength(1);
+	});
 });

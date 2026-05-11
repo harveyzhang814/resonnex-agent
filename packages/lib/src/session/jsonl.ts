@@ -50,7 +50,15 @@ export async function loadRecentMessages(agentId: string, peer: string, k: numbe
 		const file = n === 0 ? paths.sessionJsonl(agentId, peer) : paths.sessionJsonlArchive(agentId, peer, n);
 		if (!existsSync(file)) break;
 		const lines = readFileSync(file, "utf-8").split("\n").filter(Boolean);
-		out.unshift(...lines.map((l) => JSON.parse(l) as JsonlMessage));
+		const parsed: JsonlMessage[] = [];
+		for (const l of lines) {
+			try {
+				parsed.push(JSON.parse(l) as JsonlMessage);
+			} catch {
+				// skip corrupt lines rather than crashing the whole session load
+			}
+		}
+		out.unshift(...parsed);
 		n++;
 	}
 	return out.slice(-k);
