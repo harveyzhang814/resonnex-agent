@@ -23,4 +23,16 @@ describe("formatStartupError", () => {
 		});
 		expect(out).toContain("missing env var: ANTHROPIC_API_KEY");
 	});
+
+	it("formats path error", () => {
+		const out = formatStartupError({
+			kind: "path",
+			path: "~/.harvey-agent",
+			reason: "directory does not exist",
+			suggestion: "mkdir -p ~/.harvey-agent",
+		});
+		expect(out).toContain("path error: ~/.harvey-agent");
+		expect(out).toContain("directory does not exist");
+		expect(out).toContain("Try: harvey doctor");
+	});
 });

@@ -1,7 +1,7 @@
 // borrow-from: openclaw/src/cli/doctor.ts (structured diagnose); kept simpler
 // dropped: JSON schema output mode, nested error trees
 
-type StartupError =
+export type StartupError =
 	| { kind: "schema"; path: string; expected: string; actual: unknown; suggestion: string }
 	| { kind: "env"; name: string; suggestion: string }
 	| { kind: "path"; path: string; reason: string; suggestion: string };
