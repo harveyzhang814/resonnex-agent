@@ -20,8 +20,10 @@
 
 ```bash
 # 环境变量（按实际 provider 填）
-export MINIMAX_API_KEY=...        # 或 ANTHROPIC_API_KEY / OPENAI_API_KEY
-export TELEGRAM_BOT_TOKEN=...
+# 推荐写入 ~/.harvey-agent/.env，harvey 启动时自动加载（无需每次 export）：
+#   MINIMAX_API_KEY=...        # 或 ANTHROPIC_API_KEY / OPENAI_API_KEY
+#   TELEGRAM_BOT_TOKEN=...
+# shell 里 export 的同名变量优先级更高，可临时覆盖 .env 的值。
 
 # 验证环境
 cd ~/Projects/harvey-agent
