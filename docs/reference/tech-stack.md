@@ -18,6 +18,33 @@
 
 ## 2. 核心依赖（按包）
 
+```mermaid
+graph TD
+    subgraph lib["packages/lib — 纯逻辑层"]
+        L1["types / paths / config\ntypebox schema"]
+        L2["router / memory\ninjection-patterns"]
+    end
+
+    subgraph agent["packages/agent — Pi 集成层"]
+        A1["runtime / tools\ncommands / reflection"]
+        Pi["@earendil-works/pi-agent-core"]
+    end
+
+    subgraph app["packages/app — IO 入口"]
+        AP1["channels / host\ncli / bin"]
+        TG["telegraf"]
+    end
+
+    lib --> agent
+    lib --> app
+    agent --> app
+    Pi --> agent
+    TG --> app
+
+    note1["⚠️ 唯一允许 import Pi 的包"]
+    Pi -. ADR-002 .-> note1
+```
+
 ### 2.1 `packages/lib` — 纯逻辑层
 
 | 依赖 | 版本 | 用途 | 替代方案 |
@@ -30,8 +57,8 @@
 
 | 依赖 | 版本 | 用途 | 备注 |
 |---|---|---|---|
-| `@earendil-works/pi-agent-core` | ^0.74 | Agent runtime（state、tools、streaming、hooks） | **唯一允许 import Pi 的包**（[ADR-002](../rfcs/2026-05-09-002-build-on-pi.md)） |
-| `@earendil-works/pi-ai` | ^0.74 | LLM provider 抽象、`getModel()`、`streamSimple()` | Pi 一起 |
+| `@earendil-works/pi-agent-core` | ^0.74 | Agent runtime（state、tools、streaming、hooks）；含主对话 agent 和 reflection-agent | **唯一允许 import Pi 的包**（[ADR-002](../rfcs/2026-05-09-002-build-on-pi.md)） |
+| `@earendil-works/pi-ai` | ^0.74 | LLM provider 抽象（含 MiniMax、OpenAI 兼容格式）；reflection-agent 通过 Pi 复用，无需另写 HTTP client | Pi 一起 |
 | `p-queue` | ^8.0 | reflection queue + prompt-queue 串行 | 成熟、无依赖 |
 | `shell-quote` | ^1.8 | bash tool: 拒绝带 metachar 输入 | 仅做 parse，不做 exec |
 
@@ -78,17 +105,19 @@
   "defaultAgentId": "life",                         // 路由 fallback
   "providers": {
     "main": {
-      "provider": "anthropic",                      // 主对话用
-      "model": "claude-sonnet-4-6",
-      "apiKeyEnv": "ANTHROPIC_API_KEY"
-    },
-    "reflection": {                                  // 可选；不配则复用 main
-      "provider": "anthropic",
-      "model": "claude-haiku-4-5",                  // 反思用便宜模型
-      "apiKeyEnv": "ANTHROPIC_API_KEY"
+      "provider": "minimax",                        // Pi 内置支持 MiniMax
+      "model": "MiniMax-M2.7",
+      "apiKeyEnv": "MINIMAX_API_KEY"
     }
+    // reflection-agent 可在 agent 级别配独立 provider，或复用 main
   },
   "agents": [
+    {
+      "id": "_reflection",                          // 专用反思 agent，无 channel binding
+      "workspace": "~/.harvey-agent/agents/_reflection/workspace",
+      "tools": { "allow": ["read_file", "search_memory", "remember"] },
+      "memory": { "nudgeEnabled": false }
+    },
     {
       "id": "coding",
       "workspace": "~/.harvey-agent/agents/coding/workspace",
@@ -150,8 +179,8 @@
   ],
   "reflection": {
     "enabled": true,
-    "tokenBudgetPerTask": 4000,                     // input snapshot char cap
     "queueConcurrency": 1                           // 不动；spec 必须 1
+    // token 深度由 _reflection agent 的 SOUL.md 约束，不再用 tokenBudgetPerTask 硬 cap
   }
 }
 ```
@@ -184,6 +213,39 @@
 │   ├── reflection.log
 │   └── host.log
 └── crashes/<ts>.log
+```
+
+```mermaid
+graph LR
+    subgraph root["~/.harvey-agent/"]
+        CFG[config.json]
+        subgraph core["core/"]
+            CM[MEMORY.md\n跨agent共享事实]
+            SK[skills/\n占位 机制3]
+        end
+        subgraph agents["agents/agentId/"]
+            subgraph ws["workspace/"]
+                SOUL[SOUL.md\n→ systemPrompt 静态]
+                AG[AGENTS.md\n→ systemPrompt 静态]
+                MEM[MEMORY.md\n→ transformContext 动态]
+            end
+            subgraph sess["sessions/"]
+                JSONL[peer.jsonl\nappend-only]
+                META[peer.meta.json\nturnCount原子写]
+                ARC[peer.N.jsonl\nrolling archive]
+            end
+            subgraph pend["pending/"]
+                CAND[sessionId-ts.md\nfrontmatter+body]
+                BRK[.broken/\nquarantine]
+            end
+        end
+        subgraph logs["logs/"]
+            L1[channel.log]
+            L2[memory.log]
+            L3[reflection.log]
+            L4[host.log]
+        end
+    end
 ```
 
 环境变量 `HARVEY_HOME` 覆盖根路径（测试用）。
@@ -221,6 +283,8 @@ id: <uuid v4>
 text: <≤80 字>
 type: fact | preference | failure
 confidence: <0-1 float>
+scope: core | agent              # reflection 建议的写入层
+scopeReason: <≤40 字理由>        # CLI list 时展示，供用户校核
 createdAt: <ISO 8601>
 sourceSessionId: <string>
 nextEligibleTurn: <int>
@@ -256,7 +320,7 @@ Frontmatter parse 失败 = 移到 `.broken/`。
 | `agent/runtime/system-prompt.ts` | `openclaw/src/agents/pi-embedded-runner/system-prompt.ts` | sandbox info、model-specific tweaks |
 | `lib/router` | `openclaw/docs/concepts/multi-agent.md` 的 binding 算法 | guildId / teamId / roles 三层；通配符 |
 | `lib/memory/inject` | `hermes-agent/agent/context_engine.py` 的 per-turn context block 概念 | Honcho 集成、复杂 trajectory 压缩 |
-| `agent/reflection` | `hermes-agent/agent/curator.py` `memory_manager.py` | Python 实现细节、scheduler / cron 推式（我们用 transformContext 拉式） |
+| `agent/reflection` | `hermes-agent/agent/curator.py` `memory_manager.py` | Python 实现细节、scheduler / cron 推式；我们用 transformContext 拉式；反思执行层改用 Pi.Agent（ADR-010） |
 | `agent/tools/file-io.ts` | `pi/packages/coding-agent/src/tools/{read,write,edit}` | 多 hunk edit、MultiEdit 工具、path 智能补全 |
 | `agent/tools/bash.ts` | `openclaw/src/agents/pi-tools.policy.ts` allowlist 概念 | 复杂的 sandbox 集成、容器执行 |
 | `agent/commands` | `hermes-agent` `/new` `/stop` `/retry`；Openclaw slash | `/retry` `/model` `/usage` `/personality` `/compress`（v0.1 不需要） |

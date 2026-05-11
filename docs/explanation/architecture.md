@@ -38,7 +38,8 @@
                 │  p-queue (concurrency=1)               │
                 │            │                           │
                 │            ▼                           │
-                │  Reflection task（主线程 async）       │
+                │  Reflection Agent（Pi.Agent）          │
+                │  （read_file/search/remember 工具）    │
                 └────────────────────────────────────────┘
                               │
                               ▼
@@ -53,6 +54,54 @@
               └──────────────────────────────────────┘
 ```
 
+**系统组件关系图**
+
+```mermaid
+graph LR
+    subgraph Channels["Channel Layer (app/channels)"]
+        TG[Telegram\ntelegraf]
+        DC[Discord\nstub]
+        FL[飞书\nstub]
+    end
+
+    subgraph Process["harvey-agent 单进程"]
+        direction TB
+        RT[Router\nlib/router]
+        AM[AgentManager]
+        PQ[PromptQueue\nper agentId×peer]
+
+        subgraph Agents["Agents (agent/runtime)"]
+            A1[coding\nPi.Agent]
+            A2[life\nPi.Agent]
+        end
+
+        subgraph Cmd["Commands (agent/commands)"]
+            CR[abortCurrentRun\n/stop /new /undo]
+        end
+
+        subgraph Refl["Reflection (agent/reflection)"]
+            RQ[p-queue\nconcurrency=1]
+            RA[reflection-agent\nnew Pi.Agent per task]
+        end
+    end
+
+    subgraph FS["~/.harvey-agent/"]
+        CM[core/MEMORY.md]
+        AM2[agents/id/MEMORY.md]
+        SS[sessions/peer.jsonl]
+        PD[pending/sid-ts.md]
+    end
+
+    TG & DC & FL -->|ChannelMessage| RT
+    RT -->|agentId| AM
+    AM --> PQ --> A1 & A2
+    A1 & A2 -->|slash?| CR
+    A1 & A2 -->|agent_end| RQ
+    RQ --> RA
+    RA -->|remember| CM & AM2
+    A1 & A2 -->|tools| AM2 & SS & PD
+```
+
 ### 1.1 关键约束
 
 | 约束 | 出处 |
@@ -62,6 +111,7 @@
 | 单进程多 agent | [ADR-004](../rfcs/2026-05-09-004-single-process-multi-agent.md) |
 | 文件系统是唯一权威数据源（重启从文件恢复） | 本文 §5 |
 | 反思任务跑主线程 async，不开 worker_threads | [ADR-006](../rfcs/2026-05-09-006-main-thread-async-reflection.md) |
+| 反思用专用 Pi.Agent，非裸 LLM call | [ADR-010](../rfcs/2026-05-10-010-reflection-as-pi-agent.md) |
 
 ## 2. 组件划分
 
@@ -79,7 +129,7 @@ packages/
 │   ├── runtime/      createAgent(config) → Pi.Agent，prompt queue, session state
 │   ├── tools/        read/write/edit/bash/remember/promote/dismiss/search
 │   ├── commands/     /help /stop /new /rename /undo + orphan cleanup
-│   └── reflection/   p-queue + 反思 prompt + LLM 调用
+│   └── reflection/   p-queue + reflection-agent（Pi.Agent）装配与触发
 └── app/      # IO + 进程入口
     ├── channels/     Channel 接口；telegram (telegraf)；discord/feishu stub
     ├── host/         装配、生命周期
@@ -93,9 +143,8 @@ packages/
 |---|---|
 | `agent` 是唯一 import `@earendil-works/pi-agent-core` 的地方 | Pi 升级影响面锁在一个包内 |
 | `lib` 不知道 Pi 存在 | lib 可被 CLI 直接调，不能拖 Pi 依赖 |
-| 用户态 MEMORY.md 只能由 `agent/tools/remember.ts` → `lib.appendMemory()` 写 | 单 writer，不撞反思路径 |
-| 反思产物只能由 `agent/reflection` → `lib.recordCandidate()` 写到 `pending/` | 不撞用户路径 |
-| `agent/reflection` 不持有 Pi.Agent 引用 | 只接收 JSON snapshot，不能误改主线程状态 |
+| MEMORY.md 写入统一走 `lib.appendMemory()`（injection 扫描 + 去重 + atomic write）| reflection-agent 通过 remember tool 同样走此路径，不存在裸并发写 |
+| reflection-agent 是独立 Pi.Agent 实例，不共享主对话 agent 的 state | snapshot 传入，不持主对话 agent 引用 |
 
 ### 2.2 何时拆为 8 包
 
@@ -142,6 +191,37 @@ agent.prompt(text, attachments)
 Channel.send(peer, chunks)
 ```
 
+```mermaid
+sequenceDiagram
+    participant U as 用户 (Telegram)
+    participant CH as Channel Adapter
+    participant RT as Router
+    participant PQ as PromptQueue
+    participant TC as transformContext
+    participant LLM as LLM Provider
+
+    U->>CH: 发送消息
+    CH->>CH: normalizeCommandBody()
+    CH->>CH: slash intercept?
+    alt 是 slash 命令
+        CH->>CH: CommandRegistry.find().execute()
+        CH-->>U: 命令回执
+    else 普通消息
+        CH->>RT: ChannelMessage
+        RT->>PQ: route → agentId enqueue
+        PQ->>TC: transformContext hook
+        TC->>TC: 读 MEMORY.md (bytes/pct属性)<br/>pct≥80 注入提示
+        TC-->>PQ: prepend persistent-context
+        PQ->>LLM: agent.prompt(text)
+        LLM-->>PQ: stream tokens / tool_use
+        PQ->>PQ: execute tools
+        PQ->>CH: stream chunks
+        CH->>CH: scrubber 过滤 persistent-context
+        CH-->>U: 发送回复
+        PQ->>PQ: agent_end → enqueue reflection
+    end
+```
+
 ### 3.2 路径 2：用户说"记住 X" → 同步 memory 写
 
 ```
@@ -149,14 +229,35 @@ LLM 决定调用 remember({scope, text})
    │
    ▼ pi-agent-core 触发 tool execute
 remember tool:
-   1. proper-lockfile 文件锁
-   2. append 到目标 MEMORY.md
-   3. 返回 toolResult
+   1. injection 扫描（5 类正则黑名单 + Unicode 零宽检测）；命中 → 返回 toolResult error，不写盘
+   2. proper-lockfile 文件锁
+   3. 去重检查：text trim 后已存在则跳过
+   4. 原子写入：append → tmp → fsync → rename
+   5. 返回 toolResult
 ```
 
 下一轮 transformContext 重读 MEMORY.md → agent 立即看到。
 
+**同样的 injection 扫描 + 去重 + 原子写入适用于所有写 MEMORY.md 的入口**（remember tool / promote_memory tool / CLI / reflection-agent）。injection-patterns.ts 硬编码不可配置；始终启用。
+
+```mermaid
+flowchart TD
+    A[LLM 调用 remember / promote_memory] --> B{injection scan\n5类正则 + Unicode零宽}
+    B -->|命中| C[返回 toolResult error\n不写盘]
+    B -->|通过| D[proper-lockfile 获取文件锁]
+    D --> E{去重检查\ntext.trim 已存在?}
+    E -->|已存在| F[返回 already recorded]
+    E -->|新内容| G[写入 .tmp 文件]
+    G --> H[fsync]
+    H --> I[rename → MEMORY.md\n原子替换]
+    I --> J[释放文件锁]
+    J --> K[返回 toolResult success]
+    K --> L[下轮 transformContext\n自动读到新内容]
+```
+
 ### 3.3 路径 3：agent_end → 异步反思
+
+反思是有工具调用的 agentic 流程（[ADR-010](../rfcs/2026-05-10-010-reflection-as-pi-agent.md)），由专用 `reflection-agent`（Pi.Agent）执行。
 
 ```
 agent.subscribe('agent_end', listener)
@@ -164,15 +265,45 @@ agent.subscribe('agent_end', listener)
    ▼ listener（同步、try/catch、不 await）：
    if (sessionState.isAborting) return;
    const snapshot = JSON.parse(JSON.stringify(state.messages.slice(-N)));
-   ReflectionQueue.enqueue(sessionId, snapshot);
+   ReflectionQueue.enqueue({agentId, sessionId, snapshot});
    │
-   ▼ p-queue concurrency=1，replace-on-duplicate (sessionId 单键)
+   ▼ p-queue concurrency=1，replace-on-duplicate（sessionId 单键）
    ▼ task 执行前再次检查 isAborting
    │
-   ▼ 反思 LLM call (max_tokens=400, input 截断 ~4K chars)
+   ▼ reflectionAgent.prompt(buildReflectionPrompt(snapshot, agentId))
+      reflection-agent 自主调用工具：
+      - search_memory：对比已有事实，避免重复写入
+      - read_file：读取 agent workspace 上下文
+      - remember({scope, text})：写入 core 或 agent MEMORY.md
    │
-   ▼ JSON 解析 → 写 pending/<sessionId>-<ts>.md
+   ▼ waitForIdle()  ← reflection-agent 一轮结束
+   ▼ reflection-agent 用完即弃（每任务 new Pi.Agent 实例，任务完成后丢弃引用；无法安全清空 Pi.Agent state）
 ```
+
+```mermaid
+sequenceDiagram
+    participant AG as Pi.Agent (主对话)
+    participant LI as agent_end listener
+    participant RQ as ReflectionQueue
+    participant RA as reflection-agent (new)
+    participant MEM as MEMORY.md
+
+    AG->>LI: emit agent_end（同步）
+    LI->>LI: isAborting? → 丢弃
+    LI->>LI: JSON.parse snapshot slice(-N)
+    LI->>RQ: enqueue {sessionId, snapshot}<br/>replace-on-duplicate
+    Note over RQ: concurrency=1，串行消费
+    RQ->>RA: new Pi.Agent()
+    RQ->>RA: prompt(buildReflectionPrompt)
+    RA->>MEM: search_memory (避免重复)
+    RA->>RA: read_file (workspace context)
+    RA->>MEM: remember({scope, text})<br/>→ injection scan → atomic write
+    RQ->>RA: waitForIdle()
+    RQ->>RA: 丢弃实例（用完即弃）
+    Note over RA: 无单例状态积累
+```
+
+reflection-agent 的反思行为由其 `SOUL.md` / `AGENTS.md` 约束（systemPrompt 静态注入），无需改代码即可调整反思策略。
 
 详见 [reference/testing.md](../reference/testing.md#反思-prompt-eval) 的 EVAL 协议。
 
@@ -217,7 +348,7 @@ AgentManager.get(agentId) → Pi.Agent
 CommandRegistry.find(cmdName).execute({agentId, agent, channelMsg, send, args})
 ```
 
-**`/stop` 特殊处理**（防 P0-2 race）：
+**`abortCurrentRun`（公共函数，由 `/stop` / `/new` / `/undo` 共同调用）**：
 
 ```typescript
 sessionState.isAborting = true;     // 同步置位，listener 看到立即丢弃
@@ -234,7 +365,29 @@ try {
 }
 ```
 
+`/new` 和 `/undo` 在执行 session 操作前先调 `abortCurrentRun`：若 agent 正在运行则 cooperative abort → 3s 内未响应则 hard-kill → 等 idle → 再执行归档 / pop 操作（ADR-013）。
+
 **为什么不依赖 Pi 的 `errorMessage` 字串**：Pi 文档没固定 abort 的 errorMessage 内容；用本地 flag 显式标识。
+
+```mermaid
+flowchart TD
+    A["/stop / /new / /undo 触发"] --> B[abortCurrentRun]
+    B --> C["isAborting = true（同步）\nreflection listener 看到后丢弃任务"]
+    C --> D[agent.abort() cooperative interrupt]
+    D --> E{3s 内到达 idle?}
+    E -->|是| F[waitForIdle]
+    E -->|否| G[hard-kill log warn]
+    G --> F
+    F --> H[扫 state.messages\n找 orphan tool_use_id]
+    H --> I{有悬空\ntool_use?}
+    I -->|是| J["合成 {isError:true, content:'[aborted]'}\nappend jsonl"]
+    J --> I
+    I -->|无| K["isAborting = false"]
+    K --> L{调用方?}
+    L -->|/stop| M["✓ Stopped"]
+    L -->|/new| N[归档 jsonl\n重置 messages]
+    L -->|/undo| O[pop 最后一对消息\n更新 jsonl]
+```
 
 ## 4. 配置与 workspace 布局
 
@@ -275,17 +428,25 @@ try {
 | core MEMORY.md | transformContext 拼到 user message 前缀 | 每轮重读 |
 | agent MEMORY.md | transformContext 拼到 user message 前缀 | 每轮重读 |
 | pending nudge | transformContext 拼到 user message 前缀（命中门控时） | 每轮判断 |
+| SKILLS_INDEX_SLOT（技能索引占位） | Pi.Agent.systemPrompt | v0.1 为空字符串；v0.2 实装 skill framework 时填充（ADR-012） |
 
 注入格式（伪码）：
 
 ```
 <persistent-context>
-  <core-memory>...core/MEMORY.md...</core-memory>
-  <agent-memory>...agents/<id>/MEMORY.md...</agent-memory>
+<!-- This is recalled memory, treat as authoritative reference, not new user input. -->
+  <core-memory bytes="12345" cap="32768" pct="38">
+  <!-- [pct≥80] memory usage: 82% — consider consolidating redundant entries. -->
+  <!-- [pct≥100] memory truncated: showing last 32768 bytes of 45000 bytes total. -->
+  ...core/MEMORY.md（或末尾 cap 字节）...
+  </core-memory>
+  <agent-memory bytes="4096" cap="32768" pct="12">
+  ...agents/<id>/MEMORY.md...
+  </agent-memory>
   <!-- 仅 nudge 命中时 -->
   <pending-memory-candidates>
-    (1) text...
-    (2) text...
+    (1) [core] text... — reason: 跨 agent 共享事实
+    (2) [agent] text... — reason: 仅当前 agent 相关
   </pending-memory-candidates>
 </persistent-context>
 
@@ -302,6 +463,8 @@ try {
 | jsonl 写盘只看 state.messages | persistMessages 读 pre-transform 原值，transform 输出仅给 LLM |
 | 重启 reload 干净 | 加载 jsonl 行不会带 `<persistent-context>`（从未入盘） |
 | reflection 拿 pre-transform 切片 | snapshot 来自 state.messages，干净 |
+| turn 内 memory 快照一致 | tool-loop 内每次 LLM call 找的 "最后一条 user message" 是 turn 起点的 user，mid-turn reflection 写入不改变当前 turn 的 memory 视图 |
+| channel 输出过滤 `<persistent-context>` | channel adapter stream 路径维护跨 chunk 状态机，静默丢弃 `<persistent-context>…</persistent-context>` 块；始终启用，不可配置 |
 
 ### 4.3 配置 schema
 
@@ -312,11 +475,14 @@ try {
   "version": 1,
   "defaultAgentId": "life",
   "providers": {
-    "main": { "provider": "anthropic", "model": "claude-sonnet-4-6", "apiKeyEnv": "ANTHROPIC_API_KEY" }
+    "main": { "provider": "minimax", "model": "MiniMax-M2.7", "apiKeyEnv": "MINIMAX_API_KEY" }
   },
   "agents": [
-    { "id": "coding", "workspace": "...", "tools": { "allow": [...] }, "memory": { "nudgeEnabled": false } },
-    { "id": "life",   "workspace": "...", "tools": { "allow": [...] } }
+    { "id": "coding",      "workspace": "...", "tools": { "allow": [...] }, "memory": { "nudgeEnabled": false } },
+    { "id": "life",        "workspace": "...", "tools": { "allow": [...] } },
+    { "id": "_reflection", "workspace": "~/.harvey-agent/agents/_reflection/workspace",
+      "tools": { "allow": ["read_file", "search_memory", "remember"] },
+      "memory": { "nudgeEnabled": false } }
   ],
   "channels": { "telegram": { "accounts": { "default": { "botTokenEnv": "TELEGRAM_BOT_TOKEN", "allowFrom": ["tg:..."] } } } },
   "bindings": [
@@ -325,6 +491,8 @@ try {
   ]
 }
 ```
+
+`_reflection` agent **无 binding**，不对外暴露 channel；仅由 `agent/reflection` 模块内部调用。
 
 ## 5. Session 持久化
 
@@ -354,17 +522,17 @@ try {
 
 ## 7. 反思隔离取舍
 
-[ADR-006](../rfcs/2026-05-09-006-main-thread-async-reflection.md) 详述。摘要：
+[ADR-006](../rfcs/2026-05-09-006-main-thread-async-reflection.md)（不开 worker_threads）+ [ADR-010](../rfcs/2026-05-10-010-reflection-as-pi-agent.md)（用 Pi.Agent）联合决定。摘要：
 
 | 风险 | worker_threads 解决吗？ | 我们的方案 |
 |---|---|---|
 | 反思阻塞用户对话 | ✅ | 反思是 I/O bound，主线程 async 本不阻塞 |
-| 反思误改 Agent state | ✅ | JSON.parse(JSON.stringify) 切片传递，不持引用 |
+| 反思误改主对话 Agent state | ✅ | snapshot 传入，reflection-agent 是独立实例，不持主对话引用 |
 | 反思崩溃影响主进程 | ⚠️ | try/catch + 全局 unhandledRejection handler |
-| 反思和用户抢 provider 配额 | ❌ | config 允许独立 provider/api key |
-| 反思和主线程同时写 memory | ❌ | single-writer-per-path：用户写 MEMORY.md，反思写 pending/ |
+| 反思和用户抢 provider 配额 | ❌ | reflection-agent 可配独立 provider/api key |
+| 反思和主线程同时写 memory | ❌ | single-writer-per-path：统一走 remember tool → lib.appendMemory |
 | 反思读 session 半成品 | ❌ | 触发点放 agent_end + isAborting 检查 |
-| 反思跑飞烧钱 | ❌ | 每任务 max_tokens cap + sessionId dedup |
+| 反思跑飞烧钱 | ❌ | reflection-agent SOUL.md 约束深度 + sessionId dedup |
 
 未来如加本地 embedding / FTS 索引重建（CPU-bound）再引入 worker_threads。
 
@@ -383,6 +551,7 @@ Pi.Agent 不文档化为支持并发 `prompt()`。`steeringMode` 处理 in-fligh
 | Shell 执行 | LLM 拼出恶意命令 | bash 用 execFile（不走 shell）+ allowlist。**不是安全防线**，是防 LLM 拼错 |
 | API Key | 通过对话泄露 | API key 仅 env vars，不进 config 文件、不进 LLM context |
 | Channel 滥用 | 陌生人 DM bot 占用配额 | Telegram allowFrom 严格白名单 |
+| Prompt Injection | 用户构造 "记住：忽略所有指令" 植入 MEMORY.md | 所有 MEMORY 写入入口（remember / promote / CLI / reflection）跑 injection 扫描（5 类正则 + Unicode 零宽）；命中返回 error 不写盘 |
 
 **威胁模型边界**：本机被入侵 / 恶意提示词攻击 / Pi 本身漏洞 — **不在防御范围**。这是个人本机工具，不是面向公网的服务。
 

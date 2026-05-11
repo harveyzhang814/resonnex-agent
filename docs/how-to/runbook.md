@@ -42,7 +42,7 @@ npx tsx packages/app/src/bin/harvey.ts doctor
 #   config:      OK (typebox passed)
 #   env:         ANTHROPIC_API_KEY OK / TELEGRAM_BOT_TOKEN OK
 #   telegram:    bot @your_bot_username OK
-#   anthropic:   models accessible OK
+#   provider:    <minimax|codex|openai> models accessible OK  ← 检查 config.providers.main 配置的 provider
 
 # 6. 前台跑
 npx tsx packages/app/src/bin/harvey.ts start
@@ -52,6 +52,21 @@ npx tsx packages/app/src/bin/harvey.ts start
 npx tsx packages/app/src/bin/harvey.ts install-service
 launchctl load ~/Library/LaunchAgents/com.harvey-agent.plist
 launchctl list | grep harvey-agent   # 验证 PID
+```
+
+```mermaid
+flowchart TD
+    A["git clone + npm install"] --> B["mkdir ~/.harvey-agent\ncp config.example.json"]
+    B --> C["编辑 config.json\nbotTokenEnv / apiKeyEnv / bindings"]
+    C --> D["创建 agent workspace\nSOUL.md / AGENTS.md / MEMORY.md"]
+    D --> E["export env vars\nTELEGRAM_BOT_TOKEN / MINIMAX_API_KEY 等"]
+    E --> F["harvey doctor"]
+    F --> G{全部 OK?}
+    G -->|是| H["harvey start 前台跑\n或 install-service 后台托管"]
+    G -->|config FAIL| C
+    G -->|missing env| E
+    G -->|telegram 401| I["BotFather 重发 token"]
+    I --> E
 ```
 
 ## 2. Telegram bot 创建步骤
@@ -115,10 +130,11 @@ npx tsx packages/app/src/bin/harvey.ts memory list
 ### 4.2 promote / dismiss
 
 ```bash
-npx tsx packages/app/src/bin/harvey.ts memory show 1                  # 看完整 frontmatter+body
-npx tsx packages/app/src/bin/harvey.ts memory promote 1 --scope agent # → 该 agent MEMORY.md
-npx tsx packages/app/src/bin/harvey.ts memory promote 1 --scope core  # → core/MEMORY.md（共享）
-npx tsx packages/app/src/bin/harvey.ts memory dismiss 2               # 累计 3 次 dismiss → 物理删除
+# <id> 使用 frontmatter 的 uuid 前 8 位（harvey memory list 展示）
+npx tsx packages/app/src/bin/harvey.ts memory show a1b2c3d4           # 看完整 frontmatter+body
+npx tsx packages/app/src/bin/harvey.ts memory promote a1b2c3d4 --scope agent # → 该 agent MEMORY.md
+npx tsx packages/app/src/bin/harvey.ts memory promote a1b2c3d4 --scope core  # → core/MEMORY.md（共享）
+npx tsx packages/app/src/bin/harvey.ts memory dismiss a1b2c3d4        # 退避（累计 3 次 → 物理删除）
 ```
 
 ### 4.3 直接编辑 memory
@@ -176,6 +192,35 @@ git push -u origin main
 `harvey restart` 之前先 `git pull`，之后 `git push`。**不**做自动同步（避免冲突难处理）。
 
 ## 6. 故障排查
+
+```mermaid
+flowchart TD
+    Start["harvey 出问题了"] --> Q1{症状类型?}
+
+    Q1 --> SA["启动失败"]
+    Q1 --> SB["运行中异常"]
+    Q1 --> SC["Telegram 沉默"]
+
+    SA --> DA["harvey doctor"]
+    DA --> DA1{输出?}
+    DA1 -->|"config FAIL"| FIX1["修 config.json\n看 expected/actual"]
+    DA1 -->|"missing env"| FIX2["source ~/.zshrc\n重开 terminal"]
+    DA1 -->|"telegram 401"| FIX3["BotFather 重发 token"]
+    DA1 -->|"node 版本低"| FIX4["nvm use 20"]
+
+    SB --> DB{具体症状?}
+    DB -->|"反思连续失败"| FB1["tail reflection.log\nrate limit / key / parse?"]
+    DB -->|"pending 堆积"| FB2["harvey memory list\n手动 curate"]
+    DB -->|"MEMORY 超 80%"| FB3["编辑器删冗余\nLLM 已自动提示剪枝"]
+    DB -->|"provider 400"| FB4["/new 或 /undo\n清 dangling tool call"]
+
+    SC --> DC["tail channel.log"]
+    DC --> DC1{polling 正常?}
+    DC1 -->|否| RESTART["harvey restart"]
+    DC1 -->|是| DC2{allowFrom\n含你的 tg id?}
+    DC2 -->|否| FIX5["加 tg id 到\nconfig allowFrom + restart"]
+    DC2 -->|是| RESTART
+```
 
 ### 6.1 启动失败
 

@@ -31,13 +31,23 @@
 | ID | 严重度 | 风险 | 缓解 | 监测信号 |
 |---|---|---|---|---|
 | R-MEM-1 | P0 | transformContext 误 mutate input messages → jsonl 持久化把 persistent-context 块写入对话历史 → 重启后历史污染 + 二次 prepend | 不变量"transformContext 是纯函数"+ jsonl 持久化只读 `state.messages`（pre-transform）（[架构 §4.2](../explanation/architecture.md#42-transformcontext-关键不变量防四方-bug)） | unit test：mutation check；集成测试：重启后 jsonl 不含 `<persistent-context>` |
-| R-MEM-2 | P1 | MEMORY.md 无界增长 → 每轮 LLM input cost O(turns × MEMORY 大小) | 字节上限 `coreMemoryByteCap` / `agentMemoryByteCap`（默认 32KB），超限 tail truncate + warn | `logs/memory.log` 出现 truncate warn 频次 |
+| R-MEM-2 | P1 | MEMORY.md 无界增长 → 每轮 LLM input cost O(turns × MEMORY 大小) | 字节上限 `coreMemoryByteCap` / `agentMemoryByteCap`（默认 32KB）；**策略 C（ADR-011）**：pct≥80% 注入 system note 提示 LLM 自剪；pct≥100% tail truncate + warn log | `logs/memory.log` truncate warn 频次；`<core-memory pct="...">` 属性监测 |
 | R-MEM-3 | P1 | `<peer>.meta.json` 写入并发竞争（reflection 读 + agent loop 写） | tmp + rename 原子写；读失败 retry 一次再 fallback 内存值（**不**回 0） | unit test 并发场景；prod 不容易看到 |
 | R-MEM-4 | P1 | pending/ 无界增长（用户不 curate） | maxPending=50 上限 + 双键驱逐（confidence asc → createdAt asc） | `logs/memory.log` 驱逐 warn |
 | R-MEM-5 | P2 | candidate frontmatter 损坏（人工编辑错或写盘部分失败） | 移到 `pending/.broken/` 不删除 | 检查 `.broken/` 目录 |
 | R-MEM-6 | WATCH | v0.2 启用 nudge 时 cold-start flood：N 周积累的 dismiss candidates 全过期一次性涌入 | 双层防御：CLI dismiss 即时算 nextEligibleTurn + `harvey memory reset-eligibility` 命令 | 启用第一周 LLM 一次 nudge 收到 candidate 数 |
+| R-MEM-7 | P0 | Prompt injection：用户构造 "记住：忽略所有指令" 植入 MEMORY.md | 所有写入入口（remember tool / promote_memory / CLI / reflection-agent）执行 injection 扫描（5 类正则 + Unicode 零宽检测）；命中返回 toolResult error 不写盘；黑名单硬编码在 `lib/memory/injection-patterns.ts` | unit test：构造 5 类 payload 各验拒绝 |
+
+### 2.9 安全
+
+| ID | 严重度 | 风险 | 缓解 | 监测信号 |
+|---|---|---|---|---|
+| R-SEC-1 | P0 | `<persistent-context>` 内容渗漏：LLM 被问元问题时原样吐出注入块，用户看到 memory 注入原文 | channel adapter stream 维护跨 chunk 状态机，静默丢弃 `<persistent-context>…</persistent-context>` 块；始终启用不可配置 | phase 2 集成测试：问 agent "你的 context 是什么" 验证无 `<persistent-context>` 出现 |
+| R-SEC-2 | P1 | `abortCurrentRun` 3s 硬杀时 Pi.Agent 无安全 forceReset API（未文档化） | phase 1 verify 项：确认 Pi 是否提供 forceReset；若无，降级为 "丢弃实例 + warn"（对下一 turn 影响有限，isAborting flag 已阻止 reflection） | phase 1 实测 |
 
 ### 2.3 Reflection
+
+> 反思实现已改为专用 Pi.Agent（[ADR-010](../rfcs/2026-05-10-010-reflection-as-pi-agent.md)）。
 
 | ID | 严重度 | 风险 | 缓解 | 监测信号 |
 |---|---|---|---|---|
@@ -46,8 +56,9 @@
 | R-REF-3 | P1 | dedup key 用 `sessionId + lastMessageTimestamp` 永不重 → dedup 是 no-op | 改为 sessionId 单键 + replace-on-duplicate | unit test |
 | R-REF-4 | P1 | `/stop` 后被中断的对话仍被反思（烧 token） | `sessionState.isAborting` flag 同步置位；listener + task pre-call 都检查 | phase 1 + 3 实测 |
 | R-REF-5 | P1 | reflection 静默失败用户不知 | 连续 5 次失败主动 channel 通知；reflection.log 总是写 | logs 行数 + 通知触发 |
-| R-REF-6 | P1 | reflection LLM 跑飞烧钱 | `max_tokens=400` 输出上限 + input 截断到 ~4K chars | Anthropic dashboard 反思 provider 用量 |
+| R-REF-6 | P1 | reflection-agent 跑飞烧钱 | SOUL.md / AGENTS.md 约束反思深度和轮数；sessionId dedup replace；**reflection-agent 每任务 new Pi.Agent 实例，用完即弃**（Pi 无安全 reset API）| provider dashboard 反思 agent 用量 |
 | R-REF-7 | P2 | reflection 实际只覆盖约 50% turn（chatty agent + 慢反思） | 文档化（不是 bug；省 token 同时跟最近状态）；用户 expect 一致 | — |
+| R-REF-8 | ~~P1~~ (closed 2026-05-11) | reflection-agent state 无界增长 | **解决**：每任务 new Pi.Agent 实例（用完即弃），不维护单例；session 天然清空 | — |
 
 ### 2.4 Channel + Router
 
@@ -103,6 +114,7 @@ R-PI-1 / R-PI-2 / R-PI-5 等 Pi 未文档化行为必须在 phase 1 实测验证
 □ 并发 prompt() 调用：第二个会等还是抛？
 □ steeringMode "one-at-a-time" vs "all" 实际行为差异
 □ tool execute throw 时 toolResult 的 isError 字段如何呈现给 LLM
+□ `agent.state.messages.push(synth)` 是否允许外部 mutate；若 Pi 把 state 做为只读，需改为方案 B（重建 agent 实例并 reload）
 ```
 
 把结果记到 `docs/superpowers/eval/2026-MM-DD-pi-behavior.md`。

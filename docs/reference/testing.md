@@ -25,6 +25,21 @@
      └───────────────────────────┘
 ```
 
+```mermaid
+graph TD
+    M["🔴 Manual smoke\n真 bot + 真 LLM\n≥20 次对话验反思质量\n不在 CI 跑"]
+    W["🟠 Whole 集成\nfaux LLM + stub channel\n3-5 case"]
+    C["🔵 Component / 单包集成\nrouter · memory · reflection\n5-10 case / 包"]
+    U["🟢 Unit\npaths · config · parser · queue\n每文件随写随测，覆盖纯函数"]
+
+    U --> C --> W --> M
+
+    style M fill:#F44336,color:#fff
+    style W fill:#FF9800,color:#fff
+    style C fill:#2196F3,color:#fff
+    style U fill:#4CAF50,color:#fff
+```
+
 底层基数大、上层基数小。**禁止**在 CI 跑真实 LLM call。
 
 ## 2. 框架与工具
@@ -89,6 +104,14 @@ DoD #7（3 条 200ms 间隔消息 FIFO 处理）若 faux 瞬间返回，3 条全
 
 bash 工具的 metachar 拒绝逻辑测试用 **常量字符串 + 期望 throw**，不要真的 spawn 一个 `rm -rf /tmp/...` 之类。
 
+### 4.5 context scrubber 必须覆盖跨 chunk 边界 case
+
+`<persistent-context>` 标签开头可能在一个 chunk、结尾在下一个 chunk。测试时必须构造"标签跨两个 chunk"场景，验证状态机能正确过滤。用 faux provider 设小 chunk size（如 4 字节）触发。
+
+### 4.6 injection scan 测试用常量 payload，不依赖真实 LLM
+
+5 类 injection pattern 各用一条常量字符串验证拒绝，不需要真实对话。预期：`remember()` 返回 toolResult `{isError: true, content: "content rejected: injection pattern detected"}`，MEMORY.md 无新增行。
+
 ```typescript
 // 好
 expect(() => bashTool.execute(..., { cmd: "rm -rf /" }, ...)).rejects.toThrow(/allowlist/);
@@ -106,6 +129,17 @@ expect(execSync("rm -rf /tmp/test")).toBeDefined();
 ## 6. 反思 Prompt EVAL
 
 > **硬门槛**：阶段 4 完成后、阶段 5 开始前，必须 EVAL 通过 ≥ 0.8。未通过先迭代 prompt。
+
+```mermaid
+flowchart TD
+    A["Phase 4 完成"] --> B["跑 ≥20 次真实对话\n短闲聊/工具调用/长任务/记住X 各≥5"]
+    B --> C["candidates 自然累积到 pending/"]
+    C --> D["对每条 candidate 评 4 维度\naccuracy · type-correct · length · non-redundant"]
+    D --> E{平均分 ≥ 0.8?}
+    E -->|是| F["✅ 进 Phase 5\nNudge + CLI"]
+    E -->|否| G["迭代 reflection prompt\n跑 10+ 新对话"]
+    G --> D
+```
 
 ### 6.1 协议
 

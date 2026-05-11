@@ -19,6 +19,10 @@ config 里 agent 的唯一 ID（如 `"coding"` `"life"`）。在文件路径、b
 agent workspace 下的行为约束文件（"always run tests after changes" 之类）。Agent 初始化时与 SOUL.md 合并进 systemPrompt，**运行时不变**（改了要 restart）。  
 *相关*：SOUL.md, MEMORY.md
 
+**abortCurrentRun**  
+公共 abort 函数（`packages/agent/src/commands/abort.ts`），`/stop` / `/new` / `/undo` 共用。流程：同步置 `isAborting = true` → `agent.abort()`（cooperative interrupt）→ 3s 超时后 hard-kill → `waitForIdle()` → dangling tool_use 合成 → `isAborting = false`。ADR-013。  
+*相关*：isAborting, orphan tool-use, SessionState
+
 **Anthropic prompt cache**  
 Anthropic API 的输入缓存，对相同前缀的 input token 减费。harvey 每轮 transformContext prepend 内容若变化（写入 MEMORY.md / nudge 触发）会击穿 cache，重新计费。  
 *出处*：[architecture §4.2](../explanation/architecture.md#42-transformcontext-关键不变量防四方-bug) / [risks R-PI-3](risks.md#21-pi-runtime-集成)
@@ -36,8 +40,8 @@ Anthropic API 的输入缓存，对相同前缀的 input token 减费。harvey �
 ## C
 
 **candidate**  
-反思任务从对话里抽出的、还没进正式 MEMORY 的"备选事实/偏好/教训"。文件存于 `agents/<id>/pending/<sessionId>-<ts>.md`，frontmatter+body 格式。  
-*相关*：promote, dismiss, pending
+反思任务从对话里抽出的、还没进正式 MEMORY 的"备选事实/偏好/教训"。文件存于 `agents/<id>/pending/<sessionId>-<ts>.md`，frontmatter+body 格式。frontmatter 含 `scope`（reflection 建议的写入层：core | agent）和 `scopeReason`（≤40 字理由，CLI list 时展示供用户校核）。`<id>` 参数统一使用 frontmatter 的 uuid（`harvey memory list` 显示前 8 位简写）。  
+*相关*：promote, dismiss, pending, scope, scopeReason
 
 **Channel**  
 消息收发协议抽象。接口 `{id, start, send, stop}`，实现：TelegramChannel（v0.1）、DiscordChannel / FeishuChannel（stub）。  
@@ -49,8 +53,12 @@ channel 适配层向 router 输出的标准化消息形态：`{channel, accountI
 **CLI**  
 `harvey` 终端可执行。子命令：`doctor / start / memory / install-service / restart`。`harvey memory list/promote/dismiss/...` 是 v0.1 主 curation 入口。
 
+**context scrubber**  
+channel adapter 输出流上的跨 chunk 状态机。检测并静默丢弃 `<persistent-context>…</persistent-context>` 块，防止 LLM 在被问元问题时原样吐出 memory 注入内容。始终启用，不可配置（关闭会暴露 memory 原文）。  
+*相关*：persistent-context, R-SEC-1
+
 **CommandContext**  
-slash 命令 handler 接到的参数包：`{agentId, agent, channelMsg, send, args}`。
+slash 命令 handler 接到的参数包：`{agentId, agent, channelMsg, send, args, parsedArgs}`。`parsedArgs` 是 dispatch 层按 `SlashCommand.argsSchema` 解析后的具名参数；若校验失败，dispatch 层自动返回 usage hint 而不调 handler。
 
 **confidence**  
 candidate 的 0-1 浮点字段，反思 LLM 估的"这条事实有多确定"。MaxPending 驱逐时按 confidence 升序优先丢。
@@ -107,8 +115,12 @@ Nous Research 开源 Python agent 项目。提供 self-improving learning loop�
 ## I
 
 **isAborting**  
-session-level boolean flag，`/stop` handler 在调 `agent.abort()` 前同步置 true，cleanup 完后 false。reflection listener / task pre-call 都检查，命中则丢弃任务。代替不可靠的 `agent.state.errorMessage` 字串检查。  
-*出处*：[architecture §3.5](../explanation/architecture.md#35-路径-5-slash-命令)、[risks R-PI-1](risks.md#21-pi-runtime-集成)
+session-level boolean flag，`abortCurrentRun()` 在调 `agent.abort()` 前同步置 true，cleanup 完后 false。`/stop` / `/new` / `/undo` 均通过 `abortCurrentRun` 设置此 flag。reflection listener / task pre-call 都检查，命中则丢弃任务。  
+*出处*：[architecture §3.5](../explanation/architecture.md#35-路径-5-slash-命令)、[risks R-PI-1](risks.md#21-pi-runtime-集成)、[ADR-013](../rfcs/2026-05-11-013-new-undo-implicit-stop.md)
+
+**injection scan**  
+MEMORY 写入前的安全检查（`lib/memory/injection-patterns.ts`）：5 类正则黑名单（ignore-all-instructions / role-play-override / jailbreak patterns 等）+ Unicode 零宽字符检测。命中 → 返回 toolResult error，不写盘。适用所有写入入口：remember tool / promote_memory / CLI / reflection-agent。黑名单硬编码，不可通过 config 关闭。  
+*相关*：R-MEM-7, remember
 
 ## J
 
@@ -170,7 +182,7 @@ channel 中的对话方标识，形如 `{kind: "direct"|"group", id: "tg:123456"
 agent 私有目录 `agents/<id>/pending/`，存 candidate 文件等待 curate。`.broken/` 子目录存 frontmatter 损坏的 quarantine。
 
 **persistent-context**  
-transformContext 注入到 user message 前缀的 XML 块名，包含 `<core-memory>` `<agent-memory>` 和可选的 `<pending-memory-candidates>`。
+transformContext 注入到 user message 前缀的 XML 块。`<core-memory bytes="..." cap="..." pct="...">` 属性始终携带容量信息；pct≥80 时块内注入提示；pct≥100 时 tail 截断 + 截断注释（ADR-011）。块头有固定 authoritative reference 声明，告知 LLM 这是召回信息而非新用户输入。channel adapter 输出流上有 scrubber 静默丢弃此块，防止渗漏给用户。
 
 **Pi (pi-coding-agent)**  
 @earendil-works 的 TypeScript agent runtime。harvey 作为 npm 依赖只读消费 `pi-agent-core` + `pi-ai`，禁改源码（[ADR-002](../rfcs/2026-05-09-002-build-on-pi.md)）。
@@ -187,8 +199,8 @@ per-(agentId, peer) 的 p-queue，concurrency=1，序列化两条入站消息（
 ## R
 
 **reflection**  
-异步反思任务。每次 agent_end 后从 `state.messages` 切 snapshot → reflection LLM call → 抽 ≤ 5 条 candidate → 写 `pending/`。  
-*出处*：[architecture §3.3](../explanation/architecture.md#33-路径-3agent_end--异步反思)
+异步反思任务。每次 agent_end 后从 `state.messages` 切 snapshot → 进 p-queue → 新建一个 reflection-agent（Pi.Agent）执行 → 任务完成后丢弃实例（用完即弃，不维护单例）。reflection-agent 可直接调 remember tool 写 MEMORY.md。  
+*出处*：[architecture §3.3](../explanation/architecture.md#33-路径-3agent_end--异步反思)、[ADR-010](../rfcs/2026-05-10-010-reflection-as-pi-agent.md)
 
 **Router**  
 `lib/router`，按 most-specific-wins 算法把 ChannelMessage 路由到 agentId。优先级：`peer 精确 > accountId 精确 > 仅 channel 匹配`。
@@ -203,6 +215,9 @@ host 维护的 per-(agentId, peer) 内存状态：`{isAborting, turnCount, lastN
 
 **Slash command**  
 `/help /stop /new /rename /undo` 五个 v0.1 必备的 channel-side 命令。`/` 前缀检测在路由前拦截，不走 LLM。
+
+**SKILLS_INDEX_SLOT**  
+`buildSystemPrompt()` 中的空字符串占位常量（ADR-012）。v0.1 为 `""` 不影响现有 systemPrompt 结构；v0.2 实装 skill framework 时填充 skill index 内容。`filter(Boolean)` 自动跳过空字符串。
 
 **SOUL.md**  
 agent workspace 下的人格文件。Agent 初始化时与 AGENTS.md 一起进 systemPrompt 静态字段，运行时不变。

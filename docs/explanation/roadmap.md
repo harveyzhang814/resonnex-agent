@@ -14,6 +14,23 @@
 | **v0.3+ Mech 3/4** | 概念阶段 | skill 自动抽取 + 跨会话 FTS5 检索 | v0.2 稳定 + pending/ 数据足够 ≥ 50 高 confidence candidate |
 | **v1.0+ Channel 扩展** | 概念阶段 | Discord / 飞书实装；可能加 Slack | 个人有真实使用诉求 |
 
+```mermaid
+graph LR
+    V01["v0.1 MVP\nCLI curate\n多Agent+Telegram+反思"]
+    V02["v0.2 Nudge\nauto-promote/dismiss"]
+    V03["v0.3+ Mech 3/4\nSkill抽取+FTS5检索"]
+    V10["v1.0+\nDiscord/飞书实装"]
+
+    V01 -->|"7 DoD 全过"| V02
+    V02 -->|"pending≥50\nEVAL≥80%"| V03
+    V03 -->|"有真实使用诉求"| V10
+
+    style V01 fill:#4CAF50,color:#fff
+    style V02 fill:#2196F3,color:#fff
+    style V03 fill:#9C27B0,color:#fff
+    style V10 fill:#607D8B,color:#fff
+```
+
 ## 2. v0.1 MVP（当前）
 
 ### 2.1 七阶段时间线
@@ -23,11 +40,11 @@
 | 阶段 | 工时 | 分支 | 关键产出 |
 |---|---|---|---|
 | 0 — 脚手架 | 0.5 天 | `feature/p0-scaffold` | 3 包 monorepo / tsconfig+biome / `harvey doctor` / 更新 CLAUDE.md |
-| 1 — 单 agent + Telegram | 2-3 天 | `feature/p1-single-agent` | core types / paths / config loader / jsonl + atomic turnCount / Pi.Agent wrapper / prompt queue / telegraf channel / `/help` `/stop` / host |
-| 2 — Memory + tools | 2 天 | `feature/p2-memory-tools` | byte-capped memory read / append + lock / inject pure func / file_io + bash + remember + search_memory tools / wire transformContext |
-| 3 — 多 agent + 命令 | 1.5 天 | `feature/p3-multi-agent` | router / AgentManager / SessionStateMap / `/stop` orphan cleanup / `/new` `/rename` `/undo` |
-| 4 — 反思 + EVAL | 1.5-2 天 | `feature/p4-reflection` | candidate frontmatter IO + quarantine / 双键驱逐 / 反思 prompt + parser / queue with sessionId-replace / listener with try/catch + isAborting / **EVAL ≥ 0.8 hard gate** |
-| 5 — Nudge 代码 + CLI | 1.5 天 | `feature/p5-nudge-cli` | promote/dismiss/listPending lib API / nudge gate / promote_memory + dismiss_candidate tools / **`harvey memory` CLI** / nudge bridge `nudgeEnabled: false` 默认 |
+| 1 — 单 agent + Telegram | 2-3 天 | `feature/p1-single-agent` | core types / paths / config loader / jsonl + atomic turnCount / Pi.Agent wrapper / prompt queue / telegraf channel（含 channel allowlist + context scrubber）/ `abortCurrentRun` + dangling tool_use 兜底 / `/help` `/stop` / CommandReplies 常量表 / host |
+| 2 — Memory + tools | 2 天 | `feature/p2-memory-tools` | byte-capped memory read（含 ADR-011 容量属性）/ injection 扫描 + 去重 + 原子写入 / inject pure func / file_io + bash + remember + search_memory tools / wire transformContext |
+| 3 — 多 agent + 命令 | 1.5 天 | `feature/p3-multi-agent` | router / AgentManager / SessionStateMap / `/new` `/rename` `/undo`（前两者先调 abortCurrentRun） |
+| 4 — 反思 + EVAL | 1.5-2 天 | `feature/p4-reflection` | candidate frontmatter IO（含 scope/scopeReason）+ quarantine / 双键驱逐 / 反思 prompt + parser / queue with sessionId-replace / reflection-agent 用完即弃 / listener with try/catch + isAborting / **EVAL ≥ 0.8 hard gate** |
+| 5 — Nudge 代码 + CLI | 1.5 天 | `feature/p5-nudge-cli` | promote/dismiss/listPending lib API / nudge gate / promote_memory + dismiss_candidate tools / **`harvey memory` CLI**（含 reset-eligibility）/ nudge bridge `nudgeEnabled: false` 默认 |
 | 6 — Stub channels | 0.5 天 | `feature/p6-stub-channels` | Discord + 飞书 stub conforming to Channel 接口 / 集成测试 |
 
 **总工时**：9.5-12 天满负荷工作。
@@ -39,6 +56,20 @@ P0 → P1 → P2 ──┐
                ├→ P3 → P4 → P5 → P6
                │
    (P2 完成后 P3 可启)
+```
+
+```mermaid
+graph LR
+    P0["P0\n脚手架\n0.5天"] --> P1
+    P1["P1\n单Agent+Telegram\n2-3天"] --> P2
+    P2["P2\nMemory+Tools\n2天"] --> P3
+    P3["P3\n多Agent+Router\n1.5天"] --> P4
+    P4["P4\n反思+EVAL\n1.5-2天"] -->|"EVAL≥0.8\n硬门槛"| P5
+    P5["P5\nNudge+CLI\n1.5天"] --> P6
+    P6["P6\nStub Channels\n0.5天"]
+
+    style P4 fill:#FF9800,color:#fff
+    style P5 fill:#4CAF50,color:#fff
 ```
 
 P3 的 `/stop` orphan cleanup 修复 P0-2 race；P4 的 reflection 依赖 P2 的 memory 包接口；P5 依赖 P4 的 candidate 文件格式。

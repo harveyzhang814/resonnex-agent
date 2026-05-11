@@ -74,6 +74,10 @@
 | [007](rfcs/2026-05-09-007-jsonl-session-storage.md) | jsonl 而非 SQLite 做 session 持久化 | Accepted |
 | [008](rfcs/2026-05-09-008-channel-abstraction-telegram-first.md) | Channel 抽象 day-1，Telegram 先实装，其他 stub | Accepted |
 | [009](rfcs/2026-05-09-009-static-system-prompt-dynamic-memory.md) | systemPrompt 静态 + memory 每轮 transformContext 注入 | Accepted |
+| [010](rfcs/2026-05-10-010-reflection-as-pi-agent.md) | Reflection 用专用 Pi.Agent 而非裸 LLM call | Accepted |
+| [011](rfcs/2026-05-11-011-memory-capacity-degradation-strategy-c.md) | Memory 容量降级选策略 C（80% 注入 system note + 100% 截断+warn） | Accepted |
+| [012](rfcs/2026-05-11-012-systemprompt-skill-slot-prereserve.md) | v0.1 在 systemPrompt 预留 SKILLS_INDEX_SLOT（v0.2 填充） | Accepted |
+| [013](rfcs/2026-05-11-013-new-undo-implicit-stop.md) | /new 和 /undo 先隐式调用 /stop，再执行 session 操作 | Accepted |
 
 ---
 
@@ -81,12 +85,32 @@
 
 设计/计划的"工作底稿"——保留两轮 outside voice review 完整迭代过程，作为代码生成的直接依据。规范化文档（上面那些）从这里抽提炼。
 
+### Specs / Plans
+
 | 文件 | 用途 |
 |------|------|
 | [superpowers/specs/2026-05-09-harvey-agent-mvp-design.md](superpowers/specs/2026-05-09-harvey-agent-mvp-design.md) | MVP 完整设计 spec（901 行）— 详细规格、所有 fold 后的最终形态 |
 | [superpowers/plans/2026-05-09-harvey-agent-mvp.md](superpowers/plans/2026-05-09-harvey-agent-mvp.md) | task 级实施 plan（5233 行）— 35 个 task、bite-sized steps、code samples |
 
-> 这两个文件**不是**对外文档，是 spec/plan 工作产物。需要"对外稳定版"信息，看 explanation/architecture.md 和 explanation/roadmap.md。
+### Research — 上游对照调研（2026-05-10 一轮 8 模块）
+
+按模块对照 openclaw（TS）与 hermes-agent（Python）的同名实现，提炼 harvey 应吸收 / 应放弃 / 待澄清的具体清单。每份报告 PM 视角（用户影响 + 工程量级 + 优先级 + 不做的代价四要素），结尾附"待 PM 拍板的开放问题"。**做产品决策前先读对应报告，写代码前再翻 git 历史回溯 v2 工程版**。
+
+写作规范：[research/_pm-voice-spec.md](superpowers/research/_pm-voice-spec.md)（未来新加调研报告时遵循）。
+
+| 模块 | 文件 | 核心发现 |
+|------|------|---------|
+| Channel 层 | [research/2026-05-10-channel-layer.md](superpowers/research/2026-05-10-channel-layer.md) | ChannelMessage 字段过窄；spec "边出边发" 撞 telegram 30msg/s 限速；缺 4096 字符截断 |
+| Router/Bindings | [research/2026-05-10-router-bindings.md](superpowers/research/2026-05-10-router-bindings.md) | openclaw 8-tier 显式数组 + normalize-first 值得照抄；hermes 无路由层 |
+| Agent Runtime | [research/2026-05-10-agent-runtime.md](superpowers/research/2026-05-10-agent-runtime.md) | openclaw 不直接消费 pi-agent-core；harvey 必须自己实现 dangling tool_use 兜底 |
+| Memory 系统 | [research/2026-05-10-memory-system.md](superpowers/research/2026-05-10-memory-system.md) | harvey 注入模型与 hermes 同构（验证 ADR-009）；4 个 P0 必抄 |
+| Reflection | [research/2026-05-10-reflection.md](superpowers/research/2026-05-10-reflection.md) | ⚠️ hermes curator.py 是 skill 库维护器，**不是**反思器；hermes 真正"从对话学习"几乎不存在 |
+| Slash 命令 | [research/2026-05-10-slash-commands.md](superpowers/research/2026-05-10-slash-commands.md) | harvey 同步合成 toolResult 兜底比两个上游都稳；可吸收声明式参数 schema |
+| Tools | [research/2026-05-10-tools.md](superpowers/research/2026-05-10-tools.md) | 建议 `edit_file` 改 `edits[]` 数组；isError 协议二分 spec §7 应补 |
+| CLI | [research/2026-05-10-cli.md](superpowers/research/2026-05-10-cli.md) | 建议拆 `harvey start`（前台）vs `harvey service ...`（后台）避免概念冲突 |
+| Skill 框架 | [research/2026-05-10-skill-framework-investigation.md](superpowers/research/2026-05-10-skill-framework-investigation.md) | openclaw/hermes skill 机制剖析；核心模式：SKILL.md + 紧凑 index + read_skill tool；MVP ~125 行 |
+
+> 这些文件**不是**对外文档，是 spec/plan/research 工作产物。需要"对外稳定版"信息，看 explanation/architecture.md 和 explanation/roadmap.md。
 
 ---
 

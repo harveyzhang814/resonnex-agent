@@ -1,7 +1,7 @@
 # ADR-006：反思跑主线程 async，不开 worker_threads
 
 - **日期**：2026-05-09
-- **状态**：Accepted
+- **状态**：Accepted（实现方案被 [ADR-010](2026-05-10-010-reflection-as-pi-agent.md) 部分取代：不开 worker_threads 的结论不变；反思的具体实现从裸 LLM call 改为专用 Pi.Agent）
 - **背景**：spec 初版提议用 worker_threads 跑反思任务"避免阻塞用户对话"。深入评估后撤销。
 
 ## 1. 上下文
@@ -98,4 +98,5 @@ worker 解决了 1+2，partial 3，**剩下 4-7 是真正的坑，worker 一点�
 ## 10. 关联决策
 
 - [ADR-004](2026-05-09-004-single-process-multi-agent.md) 单进程 — 跟这条配套
+- [ADR-010](2026-05-10-010-reflection-as-pi-agent.md) — 反思实现改为专用 Pi.Agent；本 ADR §6.1 不变量中"不持有 Pi.Agent 引用"被废弃，其余约束保留
 - [risks R-REF-1](../reference/risks.md#23-reflection) — 死锁风险，依靠"listener 同步入队"避免
