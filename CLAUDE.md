@@ -47,7 +47,10 @@ npx biome check --write .
 - `remember` tool 写完 MEMORY.md 后，**下一轮**即可读到（无需重启）
 
 **Reflection**（异步，主线程）：
-- `agent_end` → `waitForIdle()` → `structuredClone` 最近 N 条消息 → p-queue（concurrency=1）→ LLM call → 写 `pending/<sessionId>-<ts>.md`
+- `agent.subscribe('agent_end', listener)` listener **同步**入队（try/catch 包裹，**不** `waitForIdle()` —— 死锁）
+- snapshot 用 `JSON.parse(JSON.stringify(state.messages.slice(-N)))` —— `structuredClone` 可能在 AgentMessage 含 AbortSignal/Error 实例时 throw
+- listener 检查本地 `sessionState.isAborting` flag（不检查 `errorMessage` 字串 —— Pi 未文档化）
+- p-queue concurrency=1；dedup key = sessionId；新入队同 sessionId 任务替换旧任务
 - 反思任务**不持有** Pi.Agent 引用，只接收消息快照
 - reflection provider 可独立配置（避免和主对话抢配额）
 
@@ -79,6 +82,7 @@ crashes/<ts>.log
   - `app/channels/telegram` → `openclaw/src/channels/plugins/telegram/` + hermes `gateway/platforms/telegram/`
 - 每个源文件头部写一行注释：对照了哪个上游 + 主动放弃了哪些特性
 - CI **禁止**跑真实 LLM call；所有自动化测试用 Pi 的 faux provider
+- v0.1 默认 `config.memory.nudgeEnabled: false` —— auto-nudge 代码 ship 但运行时关，CLI（`harvey memory ...`）是主 curation 入口；启用条件见 ADR-001
 
 ## 文档
 
