@@ -15,7 +15,7 @@ function ensureDir(file: string): void {
 export async function readTurnCount(agentId: string, peer: string, fallbackInMemory: number): Promise<number> {
 	const file = paths.sessionMeta(agentId, peer);
 	for (let attempt = 0; attempt < 2; attempt++) {
-		if (!existsSync(file)) return fallbackInMemory === 0 ? 0 : fallbackInMemory;
+		if (!existsSync(file)) return fallbackInMemory;
 		try {
 			const raw = readFileSync(file, "utf-8");
 			const parsed = JSON.parse(raw) as MetaJson;

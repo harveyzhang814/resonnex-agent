@@ -1,5 +1,5 @@
 // borrow-from: openclaw/src/session/jsonl-persistence.ts; dropped: multi-file archive (rolling), compression
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
 import { dirname } from "node:path";
 import lockfile from "proper-lockfile";
 import { paths } from "../paths/paths.js";
@@ -32,7 +32,6 @@ export async function appendJsonl(
 		const existing = readFileSync(file, "utf-8");
 		const lineCount = existing === "" ? 0 : existing.split("\n").filter(Boolean).length;
 		if (lineCount >= maxLines) {
-			const { renameSync } = await import("node:fs");
 			let n = 1;
 			while (existsSync(paths.sessionJsonlArchive(agentId, peer, n))) n++;
 			renameSync(file, paths.sessionJsonlArchive(agentId, peer, n));

@@ -5,4 +5,5 @@ export * from "./commands/index.js";
 export type { Agent, CreateAgentInput } from "./runtime/create-agent.js";
 export { createAgent } from "./runtime/create-agent.js";
 export { PromptQueueManager } from "./runtime/prompt-queue.js";
+export { getLastAssistantMessage, restoreSession, runTurn } from "./runtime/run-turn.js";
 export { buildSystemPrompt } from "./runtime/system-prompt.js";

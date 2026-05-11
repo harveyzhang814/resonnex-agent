@@ -15,7 +15,7 @@ export class TelegramChannel implements Channel {
 
 	constructor(
 		private cfg: TelegramAccountConfig,
-		private bot: Telegraf | any,
+		private bot: Telegraf,
 	) {
 		this.allow = new Set(cfg.allowFrom);
 	}

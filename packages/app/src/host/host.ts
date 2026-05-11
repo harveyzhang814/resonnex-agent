@@ -1,9 +1,16 @@
 // borrow-from: openclaw/src/host/host.ts (config load + channel wire); dropped: multi-agent routing (phase 3), AgentManager
 // Phase 1: hardcode first agent + first telegram account + first allowed peer
-// Pi API: agent.subscribe() for AgentEvent stream; agent.prompt(text) returns Promise<void>;
-//         agent.state.messages[] for transcript; assistant message content is TextContent[].
-import type { AgentEvent } from "@earendil-works/pi-agent-core";
-import { CommandRegistry, createAgent, helpCommand, PromptQueueManager, stopCommand } from "@harvey-agent/agent";
+// Pi API: all Pi types encapsulated in @harvey-agent/agent; host has zero Pi imports.
+import {
+	CommandRegistry,
+	createAgent,
+	getLastAssistantMessage,
+	helpCommand,
+	PromptQueueManager,
+	restoreSession,
+	runTurn,
+	stopCommand,
+} from "@harvey-agent/agent";
 import {
 	appendJsonl,
 	type ChannelMessage,
@@ -49,10 +56,7 @@ export async function startHost(): Promise<void> {
 	if (allowFrom.length > 0) {
 		const peer = allowFrom[0];
 		const recent = await loadRecentMessages(agentCfg.id, peer, agentCfg.session?.maxInMemoryMessages ?? 100);
-		if (recent.length > 0) {
-			// Restore messages into agent state via the AgentState setter
-			agent.state.messages = recent as any;
-		}
+		restoreSession(agent, recent);
 	}
 
 	const queue = new PromptQueueManager(10);
@@ -97,48 +101,22 @@ export async function startHost(): Promise<void> {
 				timestamp: msg.receivedAt,
 			});
 
-			// Collect the final assistant message via agent_end event.
-			// Pi API: subscribe returns an unsubscribe fn; agent_end carries messages[].
 			let replyText = "";
-			const unsubscribe = agent.subscribe((event: AgentEvent) => {
-				if (event.type === "agent_end") {
-					const msgs = event.messages;
-					// Find the last assistant message in this turn's output
-					for (let i = msgs.length - 1; i >= 0; i--) {
-						const m = msgs[i] as any;
-						if (m.role === "assistant") {
-							// content is (TextContent | ThinkingContent | ToolCall)[]
-							const parts: string[] = [];
-							for (const block of m.content ?? []) {
-								if (block.type === "text" && typeof block.text === "string") {
-									parts.push(block.text);
-								}
-							}
-							replyText = parts.join("");
-							break;
-						}
-					}
-				}
-			});
-
 			try {
-				await agent.prompt(msg.text);
-			} catch (err) {
-				unsubscribe();
+				replyText = await runTurn(agent, msg.text);
+			} catch {
 				await channel.send(msg.peer, "Sorry, something went wrong.");
-				throw err;
+				return;
 			}
-
-			unsubscribe();
 
 			if (replyText) {
 				await channel.send(msg.peer, replyText);
-				// persist assistant message
-				await appendJsonl(agentCfg.id, msg.peer.id, {
-					role: "assistant",
-					content: replyText,
-					timestamp: Date.now(),
-				});
+			}
+
+			// persist assistant message
+			const last = getLastAssistantMessage(agent);
+			if (last) {
+				await appendJsonl(agentCfg.id, msg.peer.id, last);
 			}
 
 			await incrementTurnCount(agentCfg.id, msg.peer.id);
