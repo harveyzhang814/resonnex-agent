@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "defaultAgentId": "coding",
+  "providers": {
+    "main": {
+      "provider": "minimax",
+      "model": "MiniMax-M2.7",
+      "apiKeyEnv": "MINIMAX_API_KEY"
+    }
+  },
+  "agents": [
+    {
+      "id": "coding",
+      "workspace": "~/.harvey-agent/agents/coding/workspace",
+      "tools": { "allow": [] },
+      "session": { "maxInMemoryMessages": 100, "maxLinesPerFile": 1000 },
+      "steering": { "mode": "one-at-a-time", "followUpMode": "one-at-a-time" }
+    }
+  ],
+  "channels": {
+    "telegram": {
+      "accounts": {
+        "default": {
+          "botTokenEnv": "TELEGRAM_BOT_TOKEN",
+          "allowFrom": ["tg:YOUR_TELEGRAM_ID"]
+        }
+      }
+    }
+  },
+  "bindings": [
+    {
+      "agentId": "coding",
+      "match": { "channel": "telegram", "accountId": "default" }
+    }
+  ]
+}

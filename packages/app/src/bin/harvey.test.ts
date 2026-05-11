@@ -49,10 +49,16 @@ describe("harvey CLI dispatch", () => {
 	});
 
 	it("exits 2 for unimplemented subcommands", () => {
-		for (const sub of ["start", "memory", "install-service", "restart"]) {
+		for (const sub of ["memory", "install-service", "restart"]) {
 			const { code } = runHarvey([sub]);
 			expect(code, `harvey ${sub} should exit 2`).toBe(2);
 		}
+	});
+
+	it("exits 1 for start with missing env vars", () => {
+		// start is now implemented; without config it exits 1 (missing env/config)
+		const { code } = runHarvey(["start"]);
+		expect(code).toBe(1);
 	});
 
 	it("runs doctor and exits 0", () => {
