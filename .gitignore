@@ -10,3 +10,4 @@ coverage/
 .claire/
 .claude/
 .gstack/
+.worktrees/
