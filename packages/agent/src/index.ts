@@ -7,3 +7,7 @@ export { createAgent } from "./runtime/create-agent.js";
 export { PromptQueueManager } from "./runtime/prompt-queue.js";
 export { getLastAssistantMessage, restoreSession, runTurn } from "./runtime/run-turn.js";
 export { buildSystemPrompt } from "./runtime/system-prompt.js";
+export { makeBashTool, checkBashAllowlist } from "./tools/bash.js";
+export { makeReadFileTool, makeWriteFileTool, makeEditFileTool, checkWorkspacePath } from "./tools/read-file.js";
+export { makeRememberTool } from "./tools/remember.js";
+export { makeSearchMemoryTool } from "./tools/search-memory.js";
