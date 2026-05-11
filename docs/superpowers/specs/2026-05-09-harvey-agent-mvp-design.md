@@ -381,6 +381,16 @@ async function abortCurrentRun(agentId: string, peer: string) {
 
 MVP 用 jsonl，不用 SQLite。FTS 留到机制 4。
 
+**`/undo` 的 tombstone 模式（替代原地删除）**：`/undo` **不**重写或截断任何 jsonl 文件；改为向当前 `<peer>.jsonl` 追加一条 tombstone 记录：
+
+```json
+{ "role": "tombstone", "pairsToRemove": 1, "ts": "<ISO 8601>" }
+```
+
+重启 reload 时，反向遍历 archive 凑消息的逻辑**先过滤**所有 tombstone 条目：每遇到一条 tombstone，则跳过（不计入）后续读到的最近一对 `user + assistant` 消息。这样 `/undo` 只做 append，无需知道目标消息在哪个 archive 文件里，天然解决跨 rolling 边界问题。
+
+tombstone parse 失败（JSON 损坏 / 缺必要字段）→ mv 到 `sessions/.broken/<原名>.jsonl.bad` + log error，不 crash reload（见 §7 错误处理表）。
+
 ### 3.7 反思隔离的设计取舍
 
 不用 worker_threads，原因：
@@ -624,7 +634,7 @@ Memory 容量降级策略（ADR-011）：80% 注入提示 → LLM 自主决策�
 | `/stop` | 1 | 调用 `abortCurrentRun(agent)`（cooperative interrupt + 3s 硬杀兜底，见 ADR-013） |
 | `/new` | 3 | **先** `abortCurrentRun(agent)` → 归档当前 sessions/<peer>.jsonl → 重置 `agent.state.messages`（ADR-013） |
 | `/rename <name>` | 3 | sessions/<peer>.jsonl → sessions/<name>.jsonl，更新 session pointer |
-| `/undo` | 3 | **先** `abortCurrentRun(agent)` → pop 最后一对 user+assistant 消息 + 从 jsonl 删除（ADR-013） |
+| `/undo` | 3 | **先** `abortCurrentRun(agent)` → pop 最后一对 user+assistant 消息（内存中） + 向 jsonl **追加** tombstone 记录 `{role:"tombstone", pairsToRemove:1, ts:...}`（见 §3.6）；不重写或截断任何文件（ADR-013） |
 
 ### 6.2 解析规则
 
@@ -692,6 +702,7 @@ export const CommandReplies = {
 | Reflection | LLM 失败 / token 超 / parse 失败 | try/catch + 写 `~/.harvey-agent/logs/reflection.log`；丢弃这次反思；连续 5 次失败时**主动给用户一条 channel 通知**："反思任务连续失败，请检查 reflection provider 配置"——避免静默失效（critical gap 修复） |
 | 进程崩溃 | OOM / panic / unhandledRejection | 顶层 handler 写 `~/.harvey-agent/crashes/<ts>.log`；进程退出，由外部 supervisor（§12）自启 |
 | 进程启动后 | 重启时从 jsonl 加载 session、turn counter 从 `<peer>.meta.json` 加载 | **进行中的 reflection 任务丢失，不补跑**（下次任意 turn 会自然产生新 candidate） |
+| `/undo` tombstone parse 失败 | jsonl 里 tombstone 条目 JSON parse 失败 / 缺少必要字段 | 与 frontmatter parse 失败对称：**mv 到 `sessions/.broken/<原名>.jsonl.bad`** + log error；不 crash reload；受影响的 undo 历史丢失但进程继续 |
 
 ---
 
@@ -751,7 +762,9 @@ export const CommandReplies = {
 - jsonl session 持久化（含 `<peer>.meta.json` turn counter）
 - `agent/commands`：`CommandReplies` 常量表 + `abortCurrentRun()` 公共函数 + `/help` + `/stop`（含 isAborting 互锁、dangling tool_use 合成兜底、3s 硬杀兜底）
 - **steering 模式设为 `one-at-a-time`**（用户在 agent 忙时再发，自动排队）
-- **phase 1 verify 项**（见 §3.5）：① Pi abort 时序 ② `agent.state.messages` 是否允许外部 push
+- **phase 1 verify 项（第一件事，在写其他代码前）**：
+  1. **`agent.state.messages.push(synth)` 可变性**：`new Pi.Agent(...)` 后尝试 `push` 一条 message，assert 不抛。失败则立即进入 Plan B（agent 实例重建 + reload）。后续 dangling toolResult 合成逻辑全依赖这个假设，早验一天省一天返工。
+  2. **Pi abort 时序**：手测 abort 触发时 `agent_end` 事件是否发出；若不发出，`isAborting` 检查退化为多余但无害；如果发出时序不同于预期，调整 listener 注册顺序。
 
 **验收**：能跟一个 hardcoded agent 在 Telegram 对话，session 重启可恢复，发完一句话立刻再发按 FIFO 顺序处理（第二条在第一条 turn_end 后开始）；`/stop` 能中断流式输出且再发新消息不触发 provider 400 错误（dangling tool call 已兜底）。
 
