@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "defaultAgentId": "coding",
+  "defaultAgentId": "life",
   "providers": {
     "main": {
       "provider": "minimax",
@@ -12,9 +12,19 @@
     {
       "id": "coding",
       "workspace": "~/.harvey-agent/agents/coding/workspace",
-      "tools": { "allow": [] },
+      "tools": {
+        "allow": ["read_file", "write_file", "edit_file", "bash", "remember", "search_memory"],
+        "bash": { "allow": ["ls", "cat", "grep", "rg", "git status", "git diff", "git log"] }
+      },
       "session": { "maxInMemoryMessages": 100, "maxLinesPerFile": 1000 },
       "steering": { "mode": "one-at-a-time", "followUpMode": "one-at-a-time" }
+    },
+    {
+      "id": "life",
+      "workspace": "~/.harvey-agent/agents/life/workspace",
+      "tools": {
+        "allow": ["read_file", "write_file", "remember", "search_memory"]
+      }
     }
   ],
   "channels": {
@@ -30,6 +40,10 @@
   "bindings": [
     {
       "agentId": "coding",
+      "match": { "channel": "telegram", "accountId": "default", "peer": { "kind": "direct", "id": "tg:YOUR_CODING_PEER_ID" } }
+    },
+    {
+      "agentId": "life",
       "match": { "channel": "telegram", "accountId": "default" }
     }
   ]
