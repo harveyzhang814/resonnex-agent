@@ -29,10 +29,12 @@ touch ~/.harvey-agent/agents/coding/workspace/MEMORY.md
 mkdir -p ~/.harvey-agent/core
 touch ~/.harvey-agent/core/MEMORY.md
 
-# 4. 配 env vars（推荐 ~/.zshrc 或 ~/.harvey-agent/.env 自加载）
-echo 'export ANTHROPIC_API_KEY=sk-ant-...' >> ~/.zshrc
-echo 'export TELEGRAM_BOT_TOKEN=123456:ABC...' >> ~/.zshrc
-source ~/.zshrc
+# 4. 配 env vars（推荐方式：写入 ~/.harvey-agent/.env，harvey 启动时自动加载）
+cat >> ~/.harvey-agent/.env <<'EOF'
+ANTHROPIC_API_KEY=sk-ant-...
+TELEGRAM_BOT_TOKEN=123456:ABC...
+EOF
+# 也可以写入 ~/.zshrc（shell 级别，同样有效；shell vars 优先级高于 .env）
 
 # 5. 验证
 cd ~/Projects/harvey-agent
@@ -59,7 +61,7 @@ flowchart TD
     A["git clone + npm install"] --> B["mkdir ~/.harvey-agent\ncp config.example.json"]
     B --> C["编辑 config.json\nbotTokenEnv / apiKeyEnv / bindings"]
     C --> D["创建 agent workspace\nSOUL.md / AGENTS.md / MEMORY.md"]
-    D --> E["export env vars\nTELEGRAM_BOT_TOKEN / MINIMAX_API_KEY 等"]
+    D --> E["配置 ~/.harvey-agent/.env\nTELEGRAM_BOT_TOKEN / MINIMAX_API_KEY 等"]
     E --> F["harvey doctor"]
     F --> G{全部 OK?}
     G -->|是| H["harvey start 前台跑\n或 install-service 后台托管"]
@@ -204,7 +206,7 @@ flowchart TD
     SA --> DA["harvey doctor"]
     DA --> DA1{输出?}
     DA1 -->|"config FAIL"| FIX1["修 config.json\n看 expected/actual"]
-    DA1 -->|"missing env"| FIX2["source ~/.zshrc\n重开 terminal"]
+    DA1 -->|"missing env"| FIX2["检查 ~/.harvey-agent/.env\n或 source ~/.zshrc"]
     DA1 -->|"telegram 401"| FIX3["BotFather 重发 token"]
     DA1 -->|"node 版本低"| FIX4["nvm use 20"]
 
@@ -227,7 +229,7 @@ flowchart TD
 | 现象 | 原因 | 修复 |
 |---|---|---|
 | `harvey doctor` 输出 `config: FAIL at /agents/0/workspace` | config.json 字段错 | 看 doctor 输出的 expected/actual，改 config.json |
-| `missing env: ANTHROPIC_API_KEY` | env vars 没 export | `source ~/.zshrc` 或重开 terminal |
+| `missing env: ANTHROPIC_API_KEY` | env vars 未配置 | 检查 `~/.harvey-agent/.env` 是否有该 key，或 `source ~/.zshrc` |
 | `telegram: getMe failed (401)` | bot token 错或 bot 被禁 | BotFather 重发 token；检查 env |
 | `node: v18.x.x FAIL (need >= 20)` | Node 版本低 | `nvm use 20` 或 `brew install node@20` |
 | 进程起来但 Telegram 不响应 | bot 被 telegram 之前 instance 占用 | 杀所有 harvey 进程：`pkill -f harvey-agent` 后再 start |
