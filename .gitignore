@@ -5,3 +5,8 @@ dist/
 .env.local
 .DS_Store
 coverage/
+
+# Local tool state (not project code)
+.claire/
+.claude/
+.gstack/
