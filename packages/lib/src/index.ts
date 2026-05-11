@@ -9,3 +9,4 @@ export * from "./types/index.js";
 export * from "./memory/memory.js";
 export * from "./memory/injection-patterns.js";
 export * from "./env/load-env.js";
+export * from "./router/router.js";
