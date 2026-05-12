@@ -2,6 +2,9 @@
 // dev-setup: bootstrap ~/.harvey-agent/ config and .env for local development.
 // Run once before the first `harvey start` or `harvey doctor`.
 // All values can be overridden by editing the generated files afterwards.
+// Interaction model: @clack/prompts (TTY) | readline numbered list (non-TTY/pipe).
+// Ref: hermes-agent/hermes_cli/setup.py + curses_ui.py — arrow-key select in TTY,
+//      numbered fallback in non-TTY. Omits curses custom rendering (clack handles it).
 import { execSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -9,6 +12,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getModels } from "@earendil-works/pi-ai";
+import { cancel, intro, isCancel, outro, select, text } from "@clack/prompts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -29,14 +33,49 @@ const CURATED_PROVIDERS = [
 	{ name: "openrouter", defaultKeyEnv: "OPENROUTER_API_KEY" },
 ] as const;
 
+function isTTY(): boolean {
+	return Boolean(process.stdin.isTTY && process.stdout.isTTY);
+}
+
+function checkCancel<T>(value: T | symbol): T {
+	if (isCancel(value)) {
+		cancel("Setup cancelled.");
+		process.exit(0);
+	}
+	return value as T;
+}
+
+// ── TTY helpers (use @clack/prompts) ─────────────────────────────────────────
+
+async function ttyAsk(message: string, defaultValue = ""): Promise<string> {
+	const result = await text({
+		message,
+		defaultValue: defaultValue || undefined,
+		placeholder: defaultValue || undefined,
+	});
+	return checkCancel(result) as string;
+}
+
+async function ttySelect<T>(
+	message: string,
+	items: T[],
+	display: (item: T) => string,
+	defaultIdx = 0,
+): Promise<T> {
+	const result = await select({
+		message,
+		options: items.map((item, i) => ({ value: i, label: display(item) })),
+		initialValue: defaultIdx,
+	});
+	return items[checkCancel(result) as number];
+}
+
+// ── non-TTY helpers (readline + numbered list) ────────────────────────────────
+
 // In piped/non-TTY mode readline closes after processing all buffered input,
 // so sequential rl.question() calls fail to register their listeners in time.
 // Pre-buffer all lines upfront and replay them for each question.
-async function makeAsker(): Promise<(question: string) => Promise<string>> {
-	if (process.stdin.isTTY) {
-		const rl = createInterface({ input: process.stdin, output: process.stdout });
-		return (q) => new Promise((resolve) => rl.question(q, (answer) => { resolve(answer); }));
-	}
+async function makePipedAsker(): Promise<(question: string) => Promise<string>> {
 	const lines: string[] = [];
 	await new Promise<void>((resolve) => {
 		const rl = createInterface({ input: process.stdin });
@@ -50,21 +89,8 @@ async function makeAsker(): Promise<(question: string) => Promise<string>> {
 	};
 }
 
-function ensureDir(p: string): void {
-	mkdirSync(p, { recursive: true });
-}
-
-function writeIfAbsent(file: string, content: string, label: string): void {
-	if (existsSync(file)) {
-		console.log(`  skipped ${label} (already exists)`);
-	} else {
-		writeFileSync(file, content, "utf8");
-		console.log(`  wrote   ${label}`);
-	}
-}
-
-// Show a numbered list and return the selected item. Empty input or out-of-range -> default (index 0).
-async function selectFromList<T>(
+// Show a numbered list and return the selected item. Empty input or out-of-range -> default.
+async function pipeSelect<T>(
 	ask: (q: string) => Promise<string>,
 	items: T[],
 	display: (item: T) => string,
@@ -81,6 +107,21 @@ async function selectFromList<T>(
 	// Also accept exact string match (useful for scripting / tests passing the name directly).
 	const byName = items.find((item) => display(item) === raw);
 	return byName ?? items[defaultIdx];
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+
+function ensureDir(p: string): void {
+	mkdirSync(p, { recursive: true });
+}
+
+function writeIfAbsent(file: string, content: string, label: string): void {
+	if (existsSync(file)) {
+		console.log(`  skipped ${label} (already exists)`);
+	} else {
+		writeFileSync(file, content, "utf8");
+		console.log(`  wrote   ${label}`);
+	}
 }
 
 // Try to fetch model IDs from the provider's /v1/models endpoint.
@@ -109,80 +150,18 @@ async function fetchLiveModelIds(baseUrl: string, apiType: string, apiKey: strin
 	}
 }
 
-// Build model selection list for a provider. Tries live fetch if apiKey is provided;
-// falls back to Pi's bundled list; final fallback is free-text entry.
-async function pickModel(
-	ask: (q: string) => Promise<string>,
-	providerName: string,
-	apiKey: string,
-): Promise<string> {
-	const piModels = getModels(providerName as Parameters<typeof getModels>[0]);
-	let modelIds: string[] = piModels.map((m) => m.id);
+// ── shared config write ───────────────────────────────────────────────────────
 
-	if (apiKey) {
-		const firstModel = piModels[0];
-		if (firstModel) {
-			process.stdout.write("  Fetching model list from provider API... ");
-			const live = await fetchLiveModelIds(firstModel.baseUrl, firstModel.api, apiKey);
-			if (live) {
-				modelIds = live;
-				process.stdout.write(`OK ${live.length} models\n`);
-			} else {
-				process.stdout.write("failed, falling back to bundled list\n");
-			}
-		}
-	}
+async function writeConfig(opts: {
+	agentId: string;
+	provider: string;
+	model: string;
+	apiKeyEnv: string;
+	botTokenEnv: string;
+	allowFrom: string[];
+}) {
+	const { agentId, provider, model, apiKeyEnv, botTokenEnv, allowFrom } = opts;
 
-	if (modelIds.length === 0) {
-		return (await ask("  Model ID (free text): ")).trim();
-	}
-
-	console.log("\nAvailable models:");
-	return selectFromList(ask, modelIds, (id) => id);
-}
-
-async function main() {
-	console.log("harvey dev-setup");
-	console.log(`home: ${HARVEY_HOME}\n`);
-
-	const ask = await makeAsker();
-
-	// agent ID
-	const agentId = (await ask("Agent ID [harvey]: ")).trim() || "harvey";
-
-	// provider selection
-	console.log("\nLLM provider:");
-	const selectedProvider = await selectFromList(ask, [...CURATED_PROVIDERS], (p) => p.name);
-	const provider = selectedProvider.name;
-
-	// API key env var
-	const apiKeyEnvDefault = selectedProvider.defaultKeyEnv;
-	const apiKeyEnv =
-		(await ask(`\nAPI key env var [${apiKeyEnvDefault}]: `)).trim() || apiKeyEnvDefault;
-
-	// optional API key value (only for model fetching, never stored)
-	const apiKeyValue = (
-		await ask("API key value (to fetch live models; Enter to skip): ")
-	).trim();
-
-	// model selection
-	const model = await pickModel(ask, provider, apiKeyValue);
-
-	// bot token env var
-	const botTokenEnv =
-		(await ask("\nTelegram bot token env [TELEGRAM_BOT_TOKEN]: ")).trim() ||
-		"TELEGRAM_BOT_TOKEN";
-
-	// allowFrom
-	const allowFromRaw = await ask(
-		"Telegram peer IDs to allow (comma-sep, e.g. tg:123456): ",
-	);
-	const allowFrom = allowFromRaw
-		.split(",")
-		.map((s) => s.trim())
-		.filter(Boolean);
-
-	// create directory structure
 	console.log("\ncreating directories...");
 	ensureDir(HARVEY_HOME);
 	ensureDir(join(HARVEY_HOME, "agents", agentId, "workspace"));
@@ -190,7 +169,6 @@ async function main() {
 	ensureDir(join(HARVEY_HOME, "logs"));
 	ensureDir(join(HARVEY_HOME, "core"));
 
-	// config.json
 	const config = {
 		version: 1,
 		defaultAgentId: agentId,
@@ -227,7 +205,6 @@ async function main() {
 		"config.json",
 	);
 
-	// .env
 	const envContent = [
 		"# harvey-agent environment variables",
 		"# harvey start / harvey doctor auto-load this file.",
@@ -240,14 +217,12 @@ async function main() {
 
 	writeIfAbsent(join(HARVEY_HOME, ".env"), envContent, ".env");
 
-	// core/MEMORY.md
 	writeIfAbsent(
 		join(HARVEY_HOME, "core", "MEMORY.md"),
 		"# Core Memory\n\n(shared facts across all agents)\n",
 		"core/MEMORY.md",
 	);
 
-	// agents/<id>/workspace/SOUL.md
 	writeIfAbsent(
 		join(HARVEY_HOME, "agents", agentId, "workspace", "SOUL.md"),
 		`# ${agentId}\n\nYou are a helpful personal assistant.\n`,
@@ -271,11 +246,141 @@ async function main() {
 				`Edit ${HARVEY_HOME}/.env and re-run: harvey doctor`,
 		);
 	}
+}
+
+// ── TTY interactive flow ──────────────────────────────────────────────────────
+
+async function runTTY() {
+	intro("harvey dev-setup");
+	console.log(`home: ${HARVEY_HOME}\n`);
+
+	const agentId = (await ttyAsk("Agent ID", "harvey")) || "harvey";
+
+	const selectedProvider = await ttySelect(
+		"LLM provider",
+		[...CURATED_PROVIDERS],
+		(p) => p.name,
+	);
+	const provider = selectedProvider.name;
+	const apiKeyEnvDefault = selectedProvider.defaultKeyEnv;
+
+	const apiKeyEnv = (await ttyAsk(`API key env var`, apiKeyEnvDefault)) || apiKeyEnvDefault;
+
+	const apiKeyValue = (await ttyAsk("API key value (to fetch live models; Enter to skip)")).trim();
+
+	const piModels = getModels(provider as Parameters<typeof getModels>[0]);
+	let modelIds: string[] = piModels.map((m) => m.id);
+	if (apiKeyValue) {
+		const firstModel = piModels[0];
+		if (firstModel) {
+			process.stdout.write("  Fetching model list from provider API... ");
+			const live = await fetchLiveModelIds(firstModel.baseUrl, firstModel.api, apiKeyValue);
+			if (live) {
+				modelIds = live;
+				process.stdout.write(`OK ${live.length} models\n`);
+			} else {
+				process.stdout.write("failed, falling back to bundled list\n");
+			}
+		}
+	}
+
+	let model: string;
+	if (modelIds.length === 0) {
+		model = await ttyAsk("Model ID (free text)");
+	} else {
+		const modelIdx = checkCancel(await select({
+			message: "Model",
+			options: modelIds.map((id, i) => ({ value: i, label: id })),
+			initialValue: 0,
+		})) as number;
+		model = modelIds[modelIdx];
+	}
+
+	const botTokenEnv = (await ttyAsk("Telegram bot token env", "TELEGRAM_BOT_TOKEN")) || "TELEGRAM_BOT_TOKEN";
+
+	const allowFromRaw = await ttyAsk("Telegram peer IDs to allow (comma-sep, e.g. tg:123456)");
+	const allowFrom = allowFromRaw.split(",").map((s) => s.trim()).filter(Boolean);
+
+	await writeConfig({ agentId, provider, model, apiKeyEnv, botTokenEnv, allowFrom });
+
+	outro("Setup complete!");
+	console.log(`\n  1. Edit ${HARVEY_HOME}/.env -- fill in real API key and bot token`);
+	console.log(`  2. npx tsx packages/app/src/bin/harvey.ts doctor   # verify`);
+	console.log(`  3. npx tsx packages/app/src/bin/harvey.ts start    # run`);
+}
+
+// ── non-TTY piped flow (used by tests and CI) ─────────────────────────────────
+
+async function runPiped() {
+	console.log("harvey dev-setup");
+	console.log(`home: ${HARVEY_HOME}\n`);
+
+	const ask = await makePipedAsker();
+
+	const agentId = (await ask("Agent ID [harvey]: ")).trim() || "harvey";
+
+	console.log("\nLLM provider:");
+	const selectedProvider = await pipeSelect(ask, [...CURATED_PROVIDERS], (p) => p.name);
+	const provider = selectedProvider.name;
+
+	const apiKeyEnvDefault = selectedProvider.defaultKeyEnv;
+	const apiKeyEnv =
+		(await ask(`\nAPI key env var [${apiKeyEnvDefault}]: `)).trim() || apiKeyEnvDefault;
+
+	const apiKeyValue = (
+		await ask("API key value (to fetch live models; Enter to skip): ")
+	).trim();
+
+	const piModels = getModels(provider as Parameters<typeof getModels>[0]);
+	let modelIds: string[] = piModels.map((m) => m.id);
+
+	if (apiKeyValue) {
+		const firstModel = piModels[0];
+		if (firstModel) {
+			process.stdout.write("  Fetching model list from provider API... ");
+			const live = await fetchLiveModelIds(firstModel.baseUrl, firstModel.api, apiKeyValue);
+			if (live) {
+				modelIds = live;
+				process.stdout.write(`OK ${live.length} models\n`);
+			} else {
+				process.stdout.write("failed, falling back to bundled list\n");
+			}
+		}
+	}
+
+	let model: string;
+	if (modelIds.length === 0) {
+		model = (await ask("  Model ID (free text): ")).trim();
+	} else {
+		console.log("\nAvailable models:");
+		model = await pipeSelect(ask, modelIds, (id) => id);
+	}
+
+	const botTokenEnv =
+		(await ask("\nTelegram bot token env [TELEGRAM_BOT_TOKEN]: ")).trim() ||
+		"TELEGRAM_BOT_TOKEN";
+
+	const allowFromRaw = await ask(
+		"Telegram peer IDs to allow (comma-sep, e.g. tg:123456): ",
+	);
+	const allowFrom = allowFromRaw.split(",").map((s) => s.trim()).filter(Boolean);
+
+	await writeConfig({ agentId, provider, model, apiKeyEnv, botTokenEnv, allowFrom });
 
 	console.log(`\nSetup complete. Next steps:`);
 	console.log(`  1. Edit ${HARVEY_HOME}/.env -- fill in real API key and bot token`);
 	console.log(`  2. npx tsx packages/app/src/bin/harvey.ts doctor   # verify`);
 	console.log(`  3. npx tsx packages/app/src/bin/harvey.ts start    # run`);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+
+async function main() {
+	if (isTTY()) {
+		await runTTY();
+	} else {
+		await runPiped();
+	}
 }
 
 main().catch((err) => {
