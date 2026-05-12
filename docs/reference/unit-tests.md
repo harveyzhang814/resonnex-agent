@@ -39,7 +39,7 @@
 ### router
 | 文件 | `packages/lib/src/router/router.test.ts` |
 |------|------------------------------------------|
-| 测试内容 | peer 精确 > accountId 精确 > channel-only 优先级；同优先级按 config 数组顺序；无匹配返回 null |
+| 测试内容 | peer 精确 > accountId 精确 > channel-only 优先级；同优先级按 config 数组顺序；无匹配返回 null；`resolveAgentId` defaultAgentId 兜底（匹配/兜底/null 三路） |
 | 对应 case | T3-1 |
 | 状态 | ✅ 已实现并通过 |
 

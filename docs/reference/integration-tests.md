@@ -57,6 +57,23 @@
 - mid-tool abort → jsonl 尾部出现 `{role:"toolResult", isError:true, text:"[aborted by user]"}`
 - 长输出途中 /new → 输出中断，session 归档，后续消息正常
 
+### multi-agent.test.ts
+| 场景 | 多 agent 路由隔离、session 不串、turn counter 独立、defaultAgentId 兜底 |
+|------|-------------------------------------------------------------------------|
+| 文件 | `tests/integration/multi-agent.test.ts` |
+| 覆盖模块 | host/app · router · session/jsonl · turn-counter |
+| 对应 case | T3-1, T3-2 |
+| 运行 | `npx vitest run tests/integration/multi-agent.test.ts` |
+| 状态 | ✅ 8 tests passing |
+
+**包含的测试场景：**
+- alice → coding agent，bob → life agent（路由隔离）
+- coding jsonl 写入 coding sessions 目录，life jsonl 写入 life sessions 目录
+- alice 消息不出现在 life sessions，bob 消息不出现在 coding sessions
+- 3 turns alice + 1 turn bob → 各自 turnCount 独立（3 vs 1）
+- 有 defaultAgentId 时无匹配 peer 路由到 defaultAgentId
+- 无 defaultAgentId 且无匹配时返回 null
+
 ---
 
 ## E2E 测试（`tests/e2e/`）
