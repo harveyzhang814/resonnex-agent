@@ -43,3 +43,12 @@ export function route(msg: ChannelMessage, bindings: Binding[]): string | null {
 	}
 	return best ? best.agentId : null;
 }
+
+/** route() with defaultAgentId fallback — mirrors config.defaultAgentId behaviour. */
+export function resolveAgentId(
+	msg: ChannelMessage,
+	bindings: Binding[],
+	defaultAgentId?: string,
+): string | null {
+	return route(msg, bindings) ?? defaultAgentId ?? null;
+}

@@ -130,6 +130,51 @@ describe("T3-1: multi-agent routing isolation", () => {
 	});
 });
 
+// ─── defaultAgentId fallback ──────────────────────────────────────────────────
+
+describe("defaultAgentId fallback", () => {
+	it("routes unmatched peer to defaultAgentId when set", async () => {
+		const coding = makeFakeAgent("coding reply");
+		const life = makeFakeAgent("life reply");
+		const app = createHarveyApp({
+			agents: [
+				{ id: "coding", workspace: join(TEST_HOME, "agents", "coding", "workspace"), tools: { allow: [] } },
+				{ id: "life", workspace: join(TEST_HOME, "agents", "life", "workspace"), tools: { allow: [] } },
+			],
+			providers: { main: { provider: "faux", model: "faux-1", apiKey: "test" } },
+			bindings: [
+				{ agentId: "coding", match: { channel: "stub", accountId: "default", peer: { kind: "direct" as const, id: "user:alice" } } },
+			],
+			defaultAgentId: "life",
+			_agentInstances: { coding, life },
+		});
+
+		// alice matches binding → coding
+		const r1 = await app.simulateInbound({ channel: "stub", peer: "user:alice", text: "hi" });
+		// bob has no binding → falls back to life
+		const r2 = await app.simulateInbound({ channel: "stub", peer: "user:bob", text: "hi" });
+
+		expect(r1).toBe("coding reply");
+		expect(r2).toBe("life reply");
+	});
+
+	it("returns null when no binding and no defaultAgentId", async () => {
+		const coding = makeFakeAgent("coding reply");
+		const app = createHarveyApp({
+			agents: [
+				{ id: "coding", workspace: join(TEST_HOME, "agents", "coding", "workspace"), tools: { allow: [] } },
+			],
+			providers: { main: { provider: "faux", model: "faux-1", apiKey: "test" } },
+			bindings: [],
+			// no defaultAgentId
+			_agentInstances: { coding },
+		});
+
+		const reply = await app.simulateInbound({ channel: "stub", peer: "user:anyone", text: "hi" });
+		expect(reply).toBeNull();
+	});
+});
+
 // ─── T3-2: per-(agentId, peer) turn counter independence ─────────────────────
 
 describe("T3-2: per-(agentId, peer) turn counter independence", () => {

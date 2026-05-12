@@ -19,7 +19,7 @@ import {
 	type ChannelMessage,
 	incrementTurnCount,
 	loadRecentMessages,
-	route,
+	resolveAgentId,
 } from "@harvey-agent/lib";
 import type { Channel } from "../channels/channel.js";
 
@@ -31,6 +31,8 @@ export interface HarveyAppConfig {
 		main: { provider: string; model: string; apiKey: string; piModelOverride?: unknown };
 	};
 	bindings: Binding[];
+	/** Fallback agentId when no binding matches — mirrors config.defaultAgentId. */
+	defaultAgentId?: string;
 	/**
 	 * Testing hook: pre-built agent instances keyed by agentId.
 	 * When present for an agent, createAgent() is skipped for that id.
@@ -91,9 +93,10 @@ export function createHarveyApp(cfg: HarveyAppConfig): HarveyApp {
 	let channelStopFns: Array<() => Promise<void>> = [];
 
 	async function handleMessage(msg: ChannelMessage): Promise<string | null> {
-		const agentId = route(
+		const agentId = resolveAgentId(
 			{ channel: msg.channel, accountId: msg.accountId, peer: msg.peer.id },
-			cfg.bindings as Parameters<typeof route>[1],
+			cfg.bindings as Parameters<typeof resolveAgentId>[1],
+			cfg.defaultAgentId,
 		);
 		if (!agentId) return null;
 

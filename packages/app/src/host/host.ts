@@ -37,6 +37,7 @@ export async function startHost(): Promise<void> {
 			},
 		},
 		bindings: cfg.bindings,
+		defaultAgentId: cfg.defaultAgentId,
 	});
 
 	const bot = new Telegraf(botToken);
