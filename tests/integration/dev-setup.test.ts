@@ -40,9 +40,9 @@ function runSetup(answers: string[]): { stdout: string; stderr: string; code: nu
 	};
 }
 
-// New interactive flow: provider (numbered), apiKeyEnv, apiKeyValue (skip), model (numbered), botTokenEnv, allowFrom.
-// "" for numbered selection -> picks default (item 1).
-// For provider: item 1 = minimax; for model: item 1 = MiniMax-M2.7 (first in Pi's minimax list).
+// Flow: agentId | provider(select) | apiKeyEnv | apiKeyValue | model(select) | botTokenEnv | allowFrom
+// "" for a numbered selection => picks default (item 1).
+
 const DEFAULT_ANSWERS = [
 	"testbot",       // agentId
 	"",              // provider  -> item 1 = minimax
@@ -94,6 +94,71 @@ describe("dev-setup happy path", () => {
 	it("creates core/MEMORY.md", () => {
 		runSetup(DEFAULT_ANSWERS);
 		expect(existsSync(join(TEST_HOME, "core", "MEMORY.md"))).toBe(true);
+	});
+});
+
+describe("dev-setup interactive selection", () => {
+	it("stdout shows numbered provider list and model list", () => {
+		const { stdout } = runSetup(DEFAULT_ANSWERS);
+		// Provider list
+		expect(stdout).toContain("1) minimax");
+		expect(stdout).toContain("3) openai");
+		expect(stdout).toContain("4) anthropic");
+		// Model list (minimax)
+		expect(stdout).toContain("1) MiniMax-M2.7");
+		expect(stdout).toContain("2) MiniMax-M2.7-highspeed");
+	});
+
+	it("numbered provider selection: '3' picks openai with OPENAI_API_KEY default", () => {
+		// Provider list: 1=minimax 2=minimax-cn 3=openai ...
+		// openai model list first item = gpt-4
+		const answers = [
+			"testbot",  // agentId
+			"3",        // provider -> openai
+			"",         // apiKeyEnv -> OPENAI_API_KEY (openai default)
+			"",         // apiKeyValue -> skip
+			"",         // model -> gpt-4 (first openai model)
+			"",         // botTokenEnv -> TELEGRAM_BOT_TOKEN
+			"tg:123456",
+		];
+		runSetup(answers);
+		const config = JSON.parse(readFileSync(join(TEST_HOME, "config.json"), "utf8"));
+		expect(config.providers.main.provider).toBe("openai");
+		expect(config.providers.main.apiKeyEnv).toBe("OPENAI_API_KEY");
+		expect(config.providers.main.model).toBe("gpt-4");
+	});
+
+	it("numbered model selection: '2' picks MiniMax-M2.7-highspeed", () => {
+		const answers = [
+			"testbot",
+			"",         // provider -> minimax
+			"",         // apiKeyEnv -> MINIMAX_API_KEY
+			"",         // apiKeyValue -> skip
+			"2",        // model -> MiniMax-M2.7-highspeed (second minimax model)
+			"",
+			"tg:123456",
+		];
+		runSetup(answers);
+		const config = JSON.parse(readFileSync(join(TEST_HOME, "config.json"), "utf8"));
+		expect(config.providers.main.model).toBe("MiniMax-M2.7-highspeed");
+	});
+
+	it("invalid API key triggers fallback to bundled model list (model still written)", () => {
+		const answers = [
+			"testbot",
+			"",             // minimax
+			"",             // MINIMAX_API_KEY
+			"bad-key-123",  // invalid key -> fetch fails -> fallback to bundled list
+			"1",            // pick first bundled model = MiniMax-M2.7
+			"",
+			"tg:123456",
+		];
+		const { stdout } = runSetup(answers);
+		const config = JSON.parse(readFileSync(join(TEST_HOME, "config.json"), "utf8"));
+		// Should still have a valid model despite fetch failure
+		expect(config.providers.main.model).toBe("MiniMax-M2.7");
+		// stdout should mention fallback
+		expect(stdout).toContain("fall");
 	});
 });
 
