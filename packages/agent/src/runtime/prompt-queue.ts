@@ -28,4 +28,8 @@ export class PromptQueueManager {
 		const result = await q.add(task);
 		return result as T;
 	}
+
+	async waitForIdle(): Promise<void> {
+		await Promise.all([...this.queues.values()].map((q) => q.onIdle()));
+	}
 }
