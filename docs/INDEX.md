@@ -10,6 +10,7 @@
 |---|---|
 | 知道这个项目是干啥的 | [explanation/prd.md](explanation/prd.md) |
 | 看架构图和数据流 | [explanation/architecture.md](explanation/architecture.md) |
+| 理解安装结构和启动原理 | [explanation/installation.md](explanation/installation.md) |
 | 首次安装（dev-setup 脚本 + API key 配置） | [how-to/runbook.md §1](how-to/runbook.md#1-首次安装macos) |
 | 装机 / 部署 / 排错 | [how-to/runbook.md](how-to/runbook.md) |
 | 看做了什么 + 啥时候做啥 | [explanation/roadmap.md](explanation/roadmap.md) |
@@ -59,6 +60,7 @@
 | [explanation/prd.md](explanation/prd.md) | 产品定位、目标用户、范围、非目标、用户故事、成功指标 |
 | [explanation/architecture.md](explanation/architecture.md) | 系统架构、组件划分、数据流五条路径、关键不变量、错误分层、安全模型 |
 | [explanation/roadmap.md](explanation/roadmap.md) | v0.1 七阶段时间线、v0.2 nudge 启用条件、v0.3+ 机制 3/4 |
+| [explanation/installation.md](explanation/installation.md) | 安装结构原理（代码库 vs 数据目录）、HARVEY_HOME 布局、config 四概念、启动序列、多 agent 隔离 |
 
 ## rfcs/ — 决策记录
 
