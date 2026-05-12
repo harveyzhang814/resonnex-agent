@@ -40,13 +40,16 @@ function runSetup(answers: string[]): { stdout: string; stderr: string; code: nu
 	};
 }
 
-// Default answers: accept all prompts except agentId and allowFrom
+// New interactive flow: provider (numbered), apiKeyEnv, apiKeyValue (skip), model (numbered), botTokenEnv, allowFrom.
+// "" for numbered selection -> picks default (item 1).
+// For provider: item 1 = minimax; for model: item 1 = MiniMax-M2.7 (first in Pi's minimax list).
 const DEFAULT_ANSWERS = [
 	"testbot",       // agentId
-	"",              // provider  → minimax
-	"",              // model     → MiniMax-Text-01
-	"",              // apiKeyEnv → MINIMAX_API_KEY
-	"",              // botTokenEnv → TELEGRAM_BOT_TOKEN
+	"",              // provider  -> item 1 = minimax
+	"",              // apiKeyEnv -> MINIMAX_API_KEY (default for minimax)
+	"",              // apiKeyValue -> skip (no live fetch)
+	"",              // model     -> item 1 = MiniMax-M2.7
+	"",              // botTokenEnv -> TELEGRAM_BOT_TOKEN
 	"tg:123456",     // allowFrom
 ];
 
@@ -66,7 +69,7 @@ describe("dev-setup happy path", () => {
 		expect(config.version).toBe(1);
 		expect(config.defaultAgentId).toBe("testbot");
 		expect(config.providers.main.provider).toBe("minimax");
-		expect(config.providers.main.model).toBe("MiniMax-Text-01");
+		expect(config.providers.main.model).toBe("MiniMax-M2.7");
 		expect(config.providers.main.apiKeyEnv).toBe("MINIMAX_API_KEY");
 		expect(config.agents).toHaveLength(1);
 		expect(config.agents[0].id).toBe("testbot");
