@@ -120,21 +120,26 @@ graph LR
 ```
 packages/
 ├── lib/      # 纯逻辑层，不依赖 Pi、不做网络 IO（仅文件锁）
-│   ├── types/        AgentConfig, Binding, ChannelMessage, CommandContext, Candidate
+│   ├── types/        AgentConfig, Binding, ChannelMessage, Candidate
 │   ├── paths/        ~/.harvey-agent/* 路径解析
 │   ├── config/       typebox schema + 校验
-│   ├── router/       bindings most-specific-wins
+│   ├── router/       bindings most-specific-wins（只导出 route()，不导出类型）
 │   └── memory/       MEMORY.md 读写、pending CRUD、nudge gate、文件锁
-├── agent/    # Pi 耦合层
-│   ├── runtime/      createAgent(config) → Pi.Agent，prompt queue, session state
+├── agent/    # Pi 耦合层（唯一 import @earendil-works/pi-* 的包）
+│   ├── runtime/      AgentLike 接口、createAgent(config) → Pi.Agent
+│   │                 runTurn / restoreSession / getLastAssistantMessage（接受 AgentLike）
+│   │                 PromptQueueManager（p-queue 封装，含 waitForIdle()）
 │   ├── tools/        read/write/edit/bash/remember/promote/dismiss/search
-│   ├── commands/     /help /stop /new /rename /undo + orphan cleanup
+│   ├── commands/     CommandRegistry + /help /stop（CommandContext.agent: AgentLike）
 │   └── reflection/   p-queue + reflection-agent（Pi.Agent）装配与触发
 └── app/      # IO + 进程入口
     ├── channels/     Channel 接口；telegram (telegraf)；discord/feishu stub
-    ├── host/         装配、生命周期
+    ├── host/         app.ts: createHarveyApp()（可测试装配核心）
+    │                 host.ts: startHost()（读 config 文件 + 接 Telegram + 调 createHarveyApp）
     ├── cli/          harvey memory 子命令
-    └── bin/          harvey / harvey-doctor 可执行
+    └── bin/          harvey 可执行
+scripts/
+└── dev-setup.ts      # 交互式初始化：生成 config.json + .env + 目录结构 + 运行 doctor
 ```
 
 ### 2.1 包边界（hard rules）
@@ -143,6 +148,8 @@ packages/
 |---|---|
 | `agent` 是唯一 import `@earendil-works/pi-agent-core` 的地方 | Pi 升级影响面锁在一个包内 |
 | `lib` 不知道 Pi 存在 | lib 可被 CLI 直接调，不能拖 Pi 依赖 |
+| `app` 不持有 Pi 类型（包括 `type Agent`）；通过 `AgentLike` 接口与 agent 层交互 | app 能注入 duck-typed fake agent 做集成测试，与生产走同一代码路径 |
+| `host/app.ts` 的 `createHarveyApp()` 是可测试装配核心；`host/host.ts` 的 `startHost()` 只做 IO 适配（读文件、建 Telegram channel） | 集成测试调 `createHarveyApp()` + `simulateInbound()`，测试代码路径 = 生产路径 |
 | MEMORY.md 写入统一走 `lib.appendMemory()`（injection 扫描 + 去重 + atomic write）| reflection-agent 通过 remember tool 同样走此路径，不存在裸并发写 |
 | reflection-agent 是独立 Pi.Agent 实例，不共享主对话 agent 的 state | snapshot 传入，不持主对话 agent 引用 |
 

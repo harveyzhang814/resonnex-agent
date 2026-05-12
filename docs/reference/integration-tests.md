@@ -9,8 +9,8 @@
 
 ## 集成测试（`tests/integration/`）
 
-> faux LLM provider + stub channel，不走真实网络，可进 CI。
-> Phase 1 实施期接入 `createHarveyApp()` 后激活（当前为 placeholder）。
+> duck-typed `AgentLike` fake agent + `simulateInbound`，不走真实网络 / LLM，可进 CI。
+> `createHarveyApp()` 已接入，集成测试已激活。
 
 ### basic-conversation.test.ts
 | 场景 | 端到端基础对话、session 重启恢复、allowFrom 过滤 |
@@ -19,7 +19,7 @@
 | 覆盖模块 | host/app · channels · router · session/jsonl |
 | 对应 case | T1-1, T1-3, T1-10 |
 | 运行 | `npx vitest run tests/integration/basic-conversation.test.ts` |
-| 状态 | ✅ placeholder 测试通过（1 skipped，3 passing） |
+| 状态 | ✅ 已激活，5 tests 通过 |
 
 **包含的测试场景：**
 - inbound message → agent → reply + jsonl 落盘

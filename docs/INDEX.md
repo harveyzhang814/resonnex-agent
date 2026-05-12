@@ -10,6 +10,7 @@
 |---|---|
 | 知道这个项目是干啥的 | [explanation/prd.md](explanation/prd.md) |
 | 看架构图和数据流 | [explanation/architecture.md](explanation/architecture.md) |
+| 首次安装（dev-setup 脚本 + API key 配置） | [how-to/runbook.md §1](how-to/runbook.md#1-首次安装macos) |
 | 装机 / 部署 / 排错 | [how-to/runbook.md](how-to/runbook.md) |
 | 看做了什么 + 啥时候做啥 | [explanation/roadmap.md](explanation/roadmap.md) |
 | 查 config 字段 / 文件格式 / 依赖版本 | [reference/tech-stack.md](reference/tech-stack.md) |

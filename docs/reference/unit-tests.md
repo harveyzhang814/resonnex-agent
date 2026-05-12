@@ -75,6 +75,27 @@
 | 对应 case | T2-7 |
 | 状态 | ✅ 已实现并通过 |
 
+### runtime / run-turn
+| 文件 | `packages/agent/src/runtime/run-turn.test.ts` |
+|------|------------------------------------------------|
+| 测试内容 | `runTurn` 提取 assistant 文本（单块 / 多块拼接 / 无文本 → throw）；`restoreSession` 注入历史消息；`getLastAssistantMessage` 提取末条 |
+| 对应 case | T1-1, T1-3 |
+| 状态 | ✅ 已实现并通过 |
+
+### runtime / prompt-queue
+| 文件 | `packages/agent/src/runtime/prompt-queue.test.ts` |
+|------|---------------------------------------------------|
+| 测试内容 | 消息串行入队（FIFO）；`waitForIdle()` 等待所有队列耗尽；per-peer 队列独立 |
+| 对应 case | T1-4 |
+| 状态 | ✅ 已实现并通过 |
+
+### runtime / system-prompt
+| 文件 | `packages/agent/src/runtime/system-prompt.test.ts` |
+|------|-----------------------------------------------------|
+| 测试内容 | `buildSystemPrompt` 拼接 SOUL.md 内容；AGENTS.md 内容；占位符顺序正确 |
+| 对应 case | — |
+| 状态 | ✅ 已实现并通过 |
+
 ### commands
 | 文件 | `packages/agent/src/commands/commands.test.ts` |
 |------|------------------------------------------------|
