@@ -49,7 +49,7 @@ describe("harvey CLI dispatch", () => {
 	});
 
 	it("exits 2 for unimplemented subcommands", () => {
-		for (const sub of ["memory", "install-service", "restart"]) {
+		for (const sub of ["install-service", "restart"]) {
 			const { code } = runHarvey([sub]);
 			expect(code, `harvey ${sub} should exit 2`).toBe(2);
 		}

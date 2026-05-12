@@ -16,7 +16,11 @@ async function main() {
 			await startHost();
 			return;
 		}
-		case "memory":
+		case "memory": {
+			const { runMemory } = await import("./memory.js");
+			await runMemory(process.argv.slice(3));
+			return;
+		}
 		case "install-service":
 		case "restart":
 			console.error(`harvey ${sub}: not yet implemented (phase 1+)`);
