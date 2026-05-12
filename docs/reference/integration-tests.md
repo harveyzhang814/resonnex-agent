@@ -74,6 +74,24 @@
 - 有 defaultAgentId 时无匹配 peer 路由到 defaultAgentId
 - 无 defaultAgentId 且无匹配时返回 null
 
+
+---
+
+### dev-setup.test.ts
+| 场景 | 初始化向导生成文件、幂等跳过 |
+|------|-------------------------------|
+| 文件 | `tests/integration/dev-setup.test.ts` |
+| 覆盖模块 | scripts/dev-setup · paths · file I/O |
+| 对应 case | — |
+| 运行 | `npx vitest run tests/integration/dev-setup.test.ts` |
+| 状态 | ✅ 已激活，6 tests 通过 |
+
+**包含的测试场景：**
+- 所有默认答案 → config.json 结构正确（version/agentId/provider/bindings/allowFrom）
+- .env 包含 API key 和 bot token 占位符
+- SOUL.md 写入 `agents/<id>/workspace/`，core/MEMORY.md 写入 `core/`
+- 第二次运行 → 已有文件跳过（不覆盖）
+
 ---
 
 ## E2E 测试（`tests/e2e/`）

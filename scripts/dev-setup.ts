@@ -14,8 +14,25 @@ const __dirname = dirname(__filename);
 
 const HARVEY_HOME = process.env.HARVEY_HOME ?? join(homedir(), ".harvey-agent");
 
-function ask(rl: ReturnType<typeof createInterface>, question: string): Promise<string> {
-	return new Promise((resolve) => rl.question(question, resolve));
+// In piped/non-TTY mode readline closes after processing all buffered input,
+// so sequential rl.question() calls fail to register their listeners in time.
+// Pre-buffer all lines upfront and replay them for each question.
+async function makeAsker(): Promise<(question: string) => Promise<string>> {
+	if (process.stdin.isTTY) {
+		const rl = createInterface({ input: process.stdin, output: process.stdout });
+		return (q) => new Promise((resolve) => rl.question(q, (answer) => { resolve(answer); }));
+	}
+	const lines: string[] = [];
+	await new Promise<void>((resolve) => {
+		const rl = createInterface({ input: process.stdin });
+		rl.on("line", (l) => lines.push(l));
+		rl.on("close", resolve);
+	});
+	let idx = 0;
+	return (q) => {
+		process.stdout.write(q);
+		return Promise.resolve(lines[idx++] ?? "");
+	};
 }
 
 function ensureDir(p: string): void {
@@ -35,22 +52,20 @@ async function main() {
 	console.log("harvey dev-setup");
 	console.log(`home: ${HARVEY_HOME}\n`);
 
-	const rl = createInterface({ input: process.stdin, output: process.stdout });
+	const ask = await makeAsker();
 
 	// ── collect values ────────────────────────────────────────────────────────
-	const agentId = (await ask(rl, "Agent ID          [harvey]: ")).trim() || "harvey";
-	const provider = (await ask(rl, "LLM provider      [minimax]: ")).trim() || "minimax";
-	const model = (await ask(rl, "LLM model         [MiniMax-Text-01]: ")).trim() || "MiniMax-Text-01";
-	const apiKeyEnv = (await ask(rl, "API key env var   [MINIMAX_API_KEY]: ")).trim() || "MINIMAX_API_KEY";
+	const agentId = (await ask("Agent ID          [harvey]: ")).trim() || "harvey";
+	const provider = (await ask("LLM provider      [minimax]: ")).trim() || "minimax";
+	const model = (await ask("LLM model         [MiniMax-Text-01]: ")).trim() || "MiniMax-Text-01";
+	const apiKeyEnv = (await ask("API key env var   [MINIMAX_API_KEY]: ")).trim() || "MINIMAX_API_KEY";
 	const botTokenEnv =
-		(await ask(rl, "Telegram token env [TELEGRAM_BOT_TOKEN]: ")).trim() || "TELEGRAM_BOT_TOKEN";
-	const allowFromRaw = await ask(rl, "Telegram peer IDs to allow (comma-sep, e.g. tg:123456): ");
+		(await ask("Telegram token env [TELEGRAM_BOT_TOKEN]: ")).trim() || "TELEGRAM_BOT_TOKEN";
+	const allowFromRaw = await ask("Telegram peer IDs to allow (comma-sep, e.g. tg:123456): ");
 	const allowFrom = allowFromRaw
 		.split(",")
 		.map((s) => s.trim())
 		.filter(Boolean);
-
-	rl.close();
 
 	// ── create directory structure ────────────────────────────────────────────
 	console.log("\ncreating directories…");
