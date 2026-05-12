@@ -103,6 +103,13 @@
 | 对应 case | T1-5, T1-8, T1-9, T3-3, T3-4, T3-5, T3-6, T3-7 |
 | 状态 | ✅ 已实现并通过 |
 
+### commands / registry
+| 文件 | `packages/agent/src/commands/registry.test.ts` |
+|------|------------------------------------------------|
+| 测试内容 | `parse()` 基本解析（有/无 args，大小写）；边界 case（裸 `/`、非 slash 前缀、args 内部空格）；`find()` 大小写不敏感；`list()` 返回全部注册命令 |
+| 对应 case | — |
+| 状态 | ✅ 已实现并通过 |
+
 ### reflection
 | 文件 | `packages/agent/src/reflection/reflection.test.ts` |
 |------|-----------------------------------------------------|
