@@ -11,3 +11,4 @@ coverage/
 .claude/
 .gstack/
 .worktrees/
+*.tsbuildinfo
