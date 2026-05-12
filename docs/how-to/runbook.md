@@ -7,69 +7,123 @@
 
 ## 1. 首次安装（macOS）
 
+### 1.1 快速路径（推荐）
+
 ```bash
 # 1. clone + install
 git clone <harvey-agent-repo> ~/Projects/harvey-agent
 cd ~/Projects/harvey-agent && npm install
 
-# 2. 创建 ~/.harvey-agent + 拷例
-mkdir -p ~/.harvey-agent
-cp config.example.json ~/.harvey-agent/config.json
-# 编辑 config.json：
-#   - 填 botTokenEnv / apiKeyEnv 字段名（不是值，是 env 名）
-#   - 改 agents[].id 和 workspace 路径
-#   - 改 bindings[].peer.id 为你自己的 tg user id
+# 2. 交互式初始化（生成 config.json + .env 模板 + 目录结构 + 运行 doctor）
+npx tsx scripts/dev-setup.ts
+# 脚本会逐步询问：agent id、LLM provider/model、API key 环境变量名、Telegram token 变量名、allowFrom peer id 列表
+# 完成后自动在 ~/.harvey-agent/ 生成所有必要文件并运行 harvey doctor
 
-# 3. 创建 agent workspace + 初始文件
+# 3. 填入真实密钥
+$EDITOR ~/.harvey-agent/.env
+# 把 YOUR_API_KEY_HERE 和 YOUR_TELEGRAM_BOT_TOKEN_HERE 改成实际值
+
+# 4. 再次验证
+npx tsx packages/app/src/bin/harvey.ts doctor
+
+# 5. 前台跑
+npx tsx packages/app/src/bin/harvey.ts start
+```
+
+### 1.2 手动路径（dev-setup 失败时备用）
+
+```bash
+# 1. clone + install（同上）
+
+# 2. 创建目录结构
 mkdir -p ~/.harvey-agent/agents/coding/workspace
-echo "你是个写 TS 代码的助手。简洁直接。" > ~/.harvey-agent/agents/coding/workspace/SOUL.md
-echo "Always run tests after changes." > ~/.harvey-agent/agents/coding/workspace/AGENTS.md
-touch ~/.harvey-agent/agents/coding/workspace/MEMORY.md
-
+mkdir -p ~/.harvey-agent/agents/coding/sessions
 mkdir -p ~/.harvey-agent/core
+mkdir -p ~/.harvey-agent/logs
+
+# 3. 创建 config.json（参考下方最小示例）
+cat > ~/.harvey-agent/config.json <<'EOF'
+{
+  "version": 1,
+  "defaultAgentId": "coding",
+  "providers": {
+    "main": { "provider": "minimax", "model": "MiniMax-Text-01", "apiKeyEnv": "MINIMAX_API_KEY" }
+  },
+  "agents": [{
+    "id": "coding",
+    "workspace": "/Users/你的用户名/.harvey-agent/agents/coding/workspace",
+    "tools": { "allow": ["remember", "search_memory"] },
+    "memory": { "nudgeEnabled": false }
+  }],
+  "channels": {
+    "telegram": {
+      "accounts": {
+        "default": { "botTokenEnv": "TELEGRAM_BOT_TOKEN", "allowFrom": ["tg:你的tg数字id"] }
+      }
+    }
+  },
+  "bindings": [{ "agentId": "coding", "match": { "channel": "telegram", "accountId": "default" } }]
+}
+EOF
+
+# 4. 创建 agent workspace 初始文件
+echo "你是个写 TS 代码的助手。简洁直接。" > ~/.harvey-agent/agents/coding/workspace/SOUL.md
+touch ~/.harvey-agent/agents/coding/workspace/MEMORY.md
 touch ~/.harvey-agent/core/MEMORY.md
 
-# 4. 配 env vars（推荐方式：写入 ~/.harvey-agent/.env，harvey 启动时自动加载）
-cat >> ~/.harvey-agent/.env <<'EOF'
-ANTHROPIC_API_KEY=sk-ant-...
-TELEGRAM_BOT_TOKEN=123456:ABC...
-EOF
-# 也可以写入 ~/.zshrc（shell 级别，同样有效；shell vars 优先级高于 .env）
+# 5. 配置 API key（见 §1.3）
 
-# 5. 验证
-cd ~/Projects/harvey-agent
+# 6. 验证 + 启动（同上）
 npx tsx packages/app/src/bin/harvey.ts doctor
-# 预期输出：
-#   node:        v20.x.x OK
-#   config:      OK (typebox passed)
-#   env:         ANTHROPIC_API_KEY OK / TELEGRAM_BOT_TOKEN OK
-#   telegram:    bot @your_bot_username OK
-#   provider:    <minimax|codex|openai> models accessible OK  ← 检查 config.providers.main 配置的 provider
-
-# 6. 前台跑
 npx tsx packages/app/src/bin/harvey.ts start
-# 然后从 Telegram 给 bot 发消息测试
+```
 
-# 7. 后台托管（macOS launchd）
-npx tsx packages/app/src/bin/harvey.ts install-service
-launchctl load ~/Library/LaunchAgents/com.harvey-agent.plist
-launchctl list | grep harvey-agent   # 验证 PID
+### 1.3 API key 管理
+
+**推荐方式：`~/.harvey-agent/.env`（harvey 启动时自动加载）**
+
+```bash
+# 文件格式：标准 shell key=value，不需要 export，不需要引号
+cat ~/.harvey-agent/.env
+# MINIMAX_API_KEY=your_key_here
+# TELEGRAM_BOT_TOKEN=123456:ABC...
+```
+
+`.env` 的加载规则：
+- `harvey start` / `harvey doctor` 在进程启动最早阶段自动读取 `~/.harvey-agent/.env`（或 `$HARVEY_HOME/.env`）
+- **Shell 里已 export 的同名变量优先级更高**，会覆盖 `.env` 的值（方便临时切 provider）
+- `.env` 文件本身不应进 git（`~/.harvey-agent/` 的 `.gitignore` 默认排除它）
+
+config.json 里只写**环境变量名**（如 `"apiKeyEnv": "MINIMAX_API_KEY"`），不写实际密钥值。这样 config.json 可以安全入 git。
+
+**切换 provider 示例：**
+
+```bash
+# 临时用 Anthropic 测试（shell 变量覆盖 .env）
+ANTHROPIC_API_KEY=sk-ant-... npx tsx packages/app/src/bin/harvey.ts start
+
+# 永久切换：改 config.json + .env
+# config.json: "providers.main.provider": "anthropic", "apiKeyEnv": "ANTHROPIC_API_KEY"
+# .env: ANTHROPIC_API_KEY=sk-ant-...
 ```
 
 ```mermaid
 flowchart TD
-    A["git clone + npm install"] --> B["mkdir ~/.harvey-agent\ncp config.example.json"]
-    B --> C["编辑 config.json\nbotTokenEnv / apiKeyEnv / bindings"]
-    C --> D["创建 agent workspace\nSOUL.md / AGENTS.md / MEMORY.md"]
-    D --> E["配置 ~/.harvey-agent/.env\nTELEGRAM_BOT_TOKEN / MINIMAX_API_KEY 等"]
+    A["git clone + npm install"] --> B{选择安装路径}
+    B -->|推荐| C["npx tsx scripts/dev-setup.ts"]
+    B -->|手动| D["手动创建目录 + config.json"]
+    C --> E["编辑 ~/.harvey-agent/.env\n填入真实 API key 和 bot token"]
+    D --> E
     E --> F["harvey doctor"]
     F --> G{全部 OK?}
-    G -->|是| H["harvey start 前台跑\n或 install-service 后台托管"]
-    G -->|config FAIL| C
+    G -->|是| H["harvey start 前台跑"]
+    G -->|config FAIL| D
     G -->|missing env| E
     G -->|telegram 401| I["BotFather 重发 token"]
     I --> E
 ```
+
+> **后台托管**（macOS launchd）：`install-service` 子命令尚未实现（Phase 1+）。目前用 `nohup` 或 tmux 保持前台进程，或等后续版本。
 
 ## 2. Telegram bot 创建步骤
 

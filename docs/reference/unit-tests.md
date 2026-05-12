@@ -39,7 +39,7 @@
 ### router
 | 文件 | `packages/lib/src/router/router.test.ts` |
 |------|------------------------------------------|
-| 测试内容 | peer 精确 > accountId 精确 > channel-only 优先级；同优先级按 config 数组顺序；无匹配返回 null |
+| 测试内容 | peer 精确 > accountId 精确 > channel-only 优先级；同优先级按 config 数组顺序；无匹配返回 null；`resolveAgentId` defaultAgentId 兜底（匹配/兜底/null 三路） |
 | 对应 case | T3-1 |
 | 状态 | ✅ 已实现并通过 |
 
@@ -73,6 +73,27 @@
 |------|----------------------------------------------|
 | 测试内容 | workspace 内路径通过；`/etc/passwd` 拒绝；路径遍历 `../../` 拒绝；空路径拒绝；错误含被拒绝路径 |
 | 对应 case | T2-7 |
+| 状态 | ✅ 已实现并通过 |
+
+### runtime / run-turn
+| 文件 | `packages/agent/src/runtime/run-turn.test.ts` |
+|------|------------------------------------------------|
+| 测试内容 | `runTurn` 提取 assistant 文本（单块 / 多块拼接 / 无文本 → throw）；`restoreSession` 注入历史消息；`getLastAssistantMessage` 提取末条 |
+| 对应 case | T1-1, T1-3 |
+| 状态 | ✅ 已实现并通过 |
+
+### runtime / prompt-queue
+| 文件 | `packages/agent/src/runtime/prompt-queue.test.ts` |
+|------|---------------------------------------------------|
+| 测试内容 | 消息串行入队（FIFO）；`waitForIdle()` 等待所有队列耗尽；per-peer 队列独立 |
+| 对应 case | T1-4 |
+| 状态 | ✅ 已实现并通过 |
+
+### runtime / system-prompt
+| 文件 | `packages/agent/src/runtime/system-prompt.test.ts` |
+|------|-----------------------------------------------------|
+| 测试内容 | `buildSystemPrompt` 拼接 SOUL.md 内容；AGENTS.md 内容；占位符顺序正确 |
+| 对应 case | — |
 | 状态 | ✅ 已实现并通过 |
 
 ### commands

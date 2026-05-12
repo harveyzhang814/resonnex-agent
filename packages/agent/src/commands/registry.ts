@@ -1,10 +1,10 @@
 // borrow-from: hermes-agent slash command dispatch; dropped: argsSchema validation, Telegram @botname strip (app layer)
-import type { Agent } from "@earendil-works/pi-agent-core";
 import type { ChannelMessage } from "@harvey-agent/lib";
+import type { AgentLike } from "../runtime/agent-like.js";
 
 export interface CommandContext {
 	agentId: string;
-	agent: Agent;
+	agent: AgentLike;
 	channelMsg: ChannelMessage;
 	send: (text: string) => Promise<void>;
 	args: string;

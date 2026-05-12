@@ -19,6 +19,8 @@ export interface CreateAgentInput {
 	provider: string;
 	model: string;
 	apiKey: string;
+	/** Testing hook: pass a pre-built Pi Model object, bypasses getModel(). */
+	piModelOverride?: unknown;
 }
 
 function readWorkspaceFile(agentId: string, getter: (id: string) => string): string {
@@ -27,15 +29,16 @@ function readWorkspaceFile(agentId: string, getter: (id: string) => string): str
 }
 
 export function createAgent(input: CreateAgentInput): Agent {
-	const { config, provider, model: modelId, apiKey } = input;
+	const { config, provider, model: modelId, apiKey, piModelOverride } = input;
 
 	const soul = readWorkspaceFile(config.id, paths.agentSoul);
 	const agentsRules = readWorkspaceFile(config.id, paths.agentAgents);
 	const systemPrompt = buildSystemPrompt({ soul, agentsRules });
 
-	// getModel is typed to known providers/models; cast to string for custom providers
+	// piModelOverride lets tests inject a faux Model directly (getModel("faux",…) doesn't work
+	// without prior registerFauxProvider). In production piModelOverride is always undefined.
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
-	const piModel = getModel(provider as any, modelId as any);
+	const piModel = (piModelOverride as any) ?? getModel(provider as any, modelId as any);
 
 	const allow = new Set(config.tools.allow);
 	const tools = [];

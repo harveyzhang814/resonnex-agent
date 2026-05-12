@@ -11,6 +11,7 @@ export {
 	handleUnknownCommand,
 	type CommandContext,
 } from "./commands/commands.js";
+export type { AgentLike } from "./runtime/agent-like.js";
 export type { Agent, CreateAgentInput } from "./runtime/create-agent.js";
 export { createAgent } from "./runtime/create-agent.js";
 export { PromptQueueManager } from "./runtime/prompt-queue.js";

@@ -9,8 +9,8 @@
 
 ## 集成测试（`tests/integration/`）
 
-> faux LLM provider + stub channel，不走真实网络，可进 CI。
-> Phase 1 实施期接入 `createHarveyApp()` 后激活（当前为 placeholder）。
+> duck-typed `AgentLike` fake agent + `simulateInbound`，不走真实网络 / LLM，可进 CI。
+> `createHarveyApp()` 已接入，集成测试已激活。
 
 ### basic-conversation.test.ts
 | 场景 | 端到端基础对话、session 重启恢复、allowFrom 过滤 |
@@ -19,7 +19,7 @@
 | 覆盖模块 | host/app · channels · router · session/jsonl |
 | 对应 case | T1-1, T1-3, T1-10 |
 | 运行 | `npx vitest run tests/integration/basic-conversation.test.ts` |
-| 状态 | ✅ placeholder 测试通过（1 skipped，3 passing） |
+| 状态 | ✅ 已激活，5 tests 通过 |
 
 **包含的测试场景：**
 - inbound message → agent → reply + jsonl 落盘
@@ -56,6 +56,23 @@
 - 长输出途中 /stop → 回复 `✓ Stopped`，下一条消息不触发 provider 400
 - mid-tool abort → jsonl 尾部出现 `{role:"toolResult", isError:true, text:"[aborted by user]"}`
 - 长输出途中 /new → 输出中断，session 归档，后续消息正常
+
+### multi-agent.test.ts
+| 场景 | 多 agent 路由隔离、session 不串、turn counter 独立、defaultAgentId 兜底 |
+|------|-------------------------------------------------------------------------|
+| 文件 | `tests/integration/multi-agent.test.ts` |
+| 覆盖模块 | host/app · router · session/jsonl · turn-counter |
+| 对应 case | T3-1, T3-2 |
+| 运行 | `npx vitest run tests/integration/multi-agent.test.ts` |
+| 状态 | ✅ 8 tests passing |
+
+**包含的测试场景：**
+- alice → coding agent，bob → life agent（路由隔离）
+- coding jsonl 写入 coding sessions 目录，life jsonl 写入 life sessions 目录
+- alice 消息不出现在 life sessions，bob 消息不出现在 coding sessions
+- 3 turns alice + 1 turn bob → 各自 turnCount 独立（3 vs 1）
+- 有 defaultAgentId 时无匹配 peer 路由到 defaultAgentId
+- 无 defaultAgentId 且无匹配时返回 null
 
 ---
 

@@ -11,6 +11,26 @@ describe("CommandRegistry", () => {
 		expect(r.parse("")).toBeNull();
 	});
 
+	it("parse edge cases", () => {
+		const r = new CommandRegistry();
+		// bare slash → name="" (unknown command, not null — still dispatched so registry returns undefined)
+		expect(r.parse("/")).toEqual({ name: "", args: "" });
+		// args preserve internal spaces
+		expect(r.parse("/rename foo  bar")).toEqual({ name: "rename", args: "foo  bar" });
+		// non-slash prefix → null
+		expect(r.parse(" /help")).toBeNull();
+		expect(r.parse("text /help")).toBeNull();
+	});
+
+	it("find returns undefined for bare-slash empty name (no command registered as '')", () => {
+		const r = new CommandRegistry();
+		r.register({ name: "help", description: "h", execute: vi.fn() });
+		// parse("/") → name:""; find("") → undefined → app sends "Unknown command"
+		const parsed = r.parse("/");
+		expect(parsed).not.toBeNull();
+		expect(r.find(parsed!.name)).toBeUndefined();
+	});
+
 	it("registers and finds commands case-insensitively", () => {
 		const r = new CommandRegistry();
 		r.register({ name: "help", description: "h", execute: vi.fn() });

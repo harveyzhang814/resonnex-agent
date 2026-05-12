@@ -1,7 +1,7 @@
 // T3-1: multi-agent routing isolation; T1-10: peer not in allowFrom
 // T3-2: per-(agentId, peer) independence implicitly covered here
 import { describe, expect, it } from "vitest";
-import { route } from "./router.js";
+import { resolveAgentId, route } from "./router.js";
 import type { Binding, ChannelMessage } from "./router.js";
 
 // Mirrors the config.example.json structure from §4
@@ -94,6 +94,32 @@ describe("route — config array order tie-break (same priority level)", () => {
 	it("picks first binding in array when priority is equal", () => {
 		const msg: ChannelMessage = { channel: "telegram", accountId: "default", peer: "tg:1" };
 		expect(route(msg, samePriorityBindings)).toBe("first");
+	});
+});
+
+describe("resolveAgentId — defaultAgentId fallback", () => {
+	const bindings: Binding[] = [
+		{ agentId: "coding", match: { channel: "telegram", accountId: "default", peer: { kind: "direct", id: "tg:111" } } },
+	];
+
+	it("returns binding match when one exists (ignores defaultAgentId)", () => {
+		const msg: ChannelMessage = { channel: "telegram", accountId: "default", peer: "tg:111" };
+		expect(resolveAgentId(msg, bindings, "life")).toBe("coding");
+	});
+
+	it("falls back to defaultAgentId when no binding matches", () => {
+		const msg: ChannelMessage = { channel: "telegram", accountId: "default", peer: "tg:999" };
+		expect(resolveAgentId(msg, bindings, "life")).toBe("life");
+	});
+
+	it("returns null when no binding and no defaultAgentId", () => {
+		const msg: ChannelMessage = { channel: "telegram", accountId: "default", peer: "tg:999" };
+		expect(resolveAgentId(msg, bindings, undefined)).toBeNull();
+	});
+
+	it("returns null for empty bindings and no defaultAgentId", () => {
+		const msg: ChannelMessage = { channel: "telegram", accountId: "default", peer: "tg:1" };
+		expect(resolveAgentId(msg, [], undefined)).toBeNull();
 	});
 });
 

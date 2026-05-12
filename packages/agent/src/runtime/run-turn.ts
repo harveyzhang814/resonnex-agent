@@ -1,7 +1,7 @@
 // borrow-from: openclaw/src/agents/pi-embedded-runner/run/attempt.ts (streaming reply collect)
 // dropped: multi-turn follow-up, image attachments
-import type { Agent } from "@earendil-works/pi-agent-core";
 import type { JsonlMessage } from "@harvey-agent/lib";
+import type { AgentLike } from "./agent-like.js";
 
 /**
  * Run one prompt turn, collect reply text, return it.
@@ -12,13 +12,12 @@ import type { JsonlMessage } from "@harvey-agent/lib";
  *   AgentMessage with role "assistant" has content: (TextContent | ThinkingContent | ToolCall)[]
  *   TextContent has { type: "text"; text: string }
  */
-export async function runTurn(agent: Agent, text: string): Promise<string> {
+export async function runTurn(agent: AgentLike, text: string): Promise<string> {
 	let replyText = "";
 
-	const unsub = agent.subscribe((evt) => {
+	const unsub = agent.subscribe((evt: any) => {
 		if (evt.type === "agent_end") {
 			const msgs = evt.messages;
-			// Find the last assistant message in this turn's output
 			for (let i = msgs.length - 1; i >= 0; i--) {
 				const m = msgs[i] as any;
 				if (m.role === "assistant") {
@@ -49,36 +48,34 @@ export async function runTurn(agent: Agent, text: string): Promise<string> {
  * Converts flat JsonlMessage objects to Pi's AgentMessage format.
  * JsonlMessage has role/content/timestamp which is compatible at runtime.
  */
-export function restoreSession(agent: Agent, messages: JsonlMessage[]): void {
+export function restoreSession(agent: AgentLike, messages: JsonlMessage[]): void {
 	if (messages.length === 0) return;
 	// Pi's AgentState.messages setter accepts AgentMessage[].
 	// JsonlMessage (role/content/timestamp) is structurally compatible at runtime.
-	// Cast via unknown to satisfy TypeScript; Pi validates on next prompt call.
-	agent.state.messages = messages as unknown as any[];
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	(agent.state as any).messages = messages;
 }
 
 /**
  * Get the last assistant message from agent state as a JsonlMessage for persistence.
  * Extracts text content from Pi's structured content blocks.
  */
-export function getLastAssistantMessage(agent: Agent): JsonlMessage | null {
+export function getLastAssistantMessage(agent: AgentLike): JsonlMessage | null {
 	const messages = agent.state.messages;
 	for (let i = messages.length - 1; i >= 0; i--) {
 		const m = messages[i] as any;
 		if (m.role === "assistant") {
-			// Flatten content blocks to a string for jsonl storage
 			let content: unknown = m.content;
 			if (Array.isArray(content)) {
-				const text = content
+				content = content
 					.filter((c: any) => c.type === "text")
 					.map((c: any) => c.text ?? "")
 					.join("");
-				content = text;
 			}
 			return {
 				role: "assistant",
 				content,
-				timestamp: (m as any).timestamp ?? Date.now(),
+				timestamp: m.timestamp ?? Date.now(),
 			};
 		}
 	}
