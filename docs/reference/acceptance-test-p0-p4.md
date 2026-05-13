@@ -72,103 +72,63 @@ npm test
 
 ---
 
-### E-3 配置环境变量
+### E-3 运行交互式安装向导
+
+项目内置 `scripts/dev-setup.ts`，一条命令完成所有初始化工作：创建 `~/.harvey-agent/` 目录结构、生成 `config.json`、生成 `~/.harvey-agent/.env` 密钥模板。
+
+**运行安装向导：**
 
 ```bash
-# 推荐写入环境变量文件，避免每次 export
-echo 'export MINIMAX_API_KEY="<你的 key>"' >> ~/.zshrc
-echo 'export TELEGRAM_BOT_TOKEN="<你的 token>"' >> ~/.zshrc
-source ~/.zshrc
-
-# 验证变量已生效
-echo $MINIMAX_API_KEY | head -c 8    # 应显示 key 前 8 位
-echo $TELEGRAM_BOT_TOKEN | head -c 8 # 应显示 token 前 8 位
+cd ~/Projects/harvey-agent
+npx tsx scripts/dev-setup.ts
 ```
+
+向导会依次询问（终端支持方向键时可上下选择，非 TTY 时用数字）：
+
+| 问题 | 示例输入 | 说明 |
+|---|---|---|
+| Agent ID | `mybot` | 你的 agent 名称，按 Enter 用默认值 `harvey` |
+| LLM provider | 方向键选 `minimax` | 默认第一项 |
+| API key env var | `MINIMAX_API_KEY` | 按 Enter 接受默认值 |
+| API key value | `<你的 key>` | 用于拉取真实 model 列表；跳过则用内置列表 |
+| Model | 方向键选 `MiniMax-M2.7` | |
+| Telegram bot token env | `TELEGRAM_BOT_TOKEN` | 按 Enter 接受默认值 |
+| Telegram peer IDs | `tg:<你的ID>` | 用 E-1 记录的 ID，多个用逗号分隔 |
+
+**向导完成后自动：**
+- 创建 `~/.harvey-agent/{agents/mybot/workspace,sessions,pending,logs,core}` 等目录
+- 写入 `~/.harvey-agent/config.json`
+- 写入 `~/.harvey-agent/.env`（内含占位符，下一步填入真实值）
+- 自动运行一次 `harvey doctor` 预检
+
+**若目录已存在**（非首次运行），向导会跳过已有文件（`skipped ... (already exists)`），安全重跑。
 
 ---
 
-### E-4 配置 config.json（基准配置）
+### E-4 填写 .env 密钥文件
 
-以下是测试 P0-P3 所用的基准配置。**先完整粘贴此配置**，后续特定 case 会说明需要临时修改哪些字段。
-
-```bash
-# 备份当前 config
-cp ~/.harvey-agent/config.json ~/.harvey-agent/config.json.bak
-
-# 编辑 config.json
-open ~/.harvey-agent/config.json
-```
-
-将 `allowFrom` 中的 `tg:99999` 替换为你在 E-1 获取的真实 ID：
-
-```json
-{
-  "version": 1,
-  "defaultAgentId": "mybot",
-  "providers": {
-    "main": {
-      "provider": "minimax",
-      "model": "MiniMax-M2.7",
-      "apiKeyEnv": "MINIMAX_API_KEY"
-    }
-  },
-  "agents": [
-    {
-      "id": "mybot",
-      "workspace": "/Users/<你的用户名>/.harvey-agent/agents/mybot/workspace",
-      "tools": {
-        "allow": ["remember", "search_memory"]
-      },
-      "memory": {
-        "nudgeEnabled": false,
-        "coreMemoryByteCap": 32768,
-        "agentMemoryByteCap": 32768
-      },
-      "session": {
-        "maxInMemoryMessages": 100,
-        "maxLinesPerFile": 1000
-      }
-    }
-  ],
-  "channels": {
-    "telegram": {
-      "accounts": {
-        "default": {
-          "botTokenEnv": "TELEGRAM_BOT_TOKEN",
-          "allowFrom": ["tg:<你的真实ID>"]
-        }
-      }
-    }
-  },
-  "bindings": [
-    {
-      "agentId": "mybot",
-      "match": { "channel": "telegram", "accountId": "default" }
-    }
-  ],
-  "reflection": {
-    "enabled": true,
-    "queueConcurrency": 1
-  }
-}
-```
-
----
-
-### E-5 初始化工作目录
+向导生成的 `~/.harvey-agent/.env` 中包含占位符，需手动填入真实值：
 
 ```bash
-# 创建必要目录（首次运行前）
-mkdir -p ~/.harvey-agent/agents/mybot/workspace
-mkdir -p ~/.harvey-agent/agents/mybot/sessions
-mkdir -p ~/.harvey-agent/agents/mybot/pending
-mkdir -p ~/.harvey-agent/core
-mkdir -p ~/.harvey-agent/logs
-
-# 确认目录结构
-ls ~/.harvey-agent/
-# 期望：agents/  channels/  config.json  core/  logs/
+open ~/.harvey-agent/.env
+# 或用任意编辑器：nano ~/.harvey-agent/.env
 ```
+
+文件格式示例：
+
+```
+# harvey-agent environment variables
+# harvey start / harvey doctor auto-load this file.
+# Shell-exported vars take priority over values here.
+
+MINIMAX_API_KEY=YOUR_API_KEY_HERE        ← 替换为真实 key
+TELEGRAM_BOT_TOKEN=YOUR_TELEGRAM_BOT_TOKEN_HERE  ← 替换为真实 token
+```
+
+**注意：**
+- `harvey start` / `harvey doctor` 启动时自动加载此文件，无需写入 `~/.zshrc`
+- 若 shell 里已 `export` 了同名变量，shell 值优先（.env 值被忽略）
+- `.env` 文件已在 `.gitignore` 中，不会意外提交
 
 ---
 
@@ -190,7 +150,7 @@ provider:    minimax models accessible OK
 paths:       ~/.harvey-agent/ writable OK
 ```
 
-**若有 FAIL：** 根据具体行查看 E 节说明，修复后重新运行，直到全 OK 再继续。
+**若有 FAIL：** 根据具体行排查：env 行失败 → 检查 E-4 的 `.env` 文件是否填入真实值；config 行失败 → `open ~/.harvey-agent/config.json` 检查 schema；telegram 行失败 → 检查 bot token 和网络。修复后重新运行，直到全 OK 再继续。
 
 **实际输出：**
 ```
