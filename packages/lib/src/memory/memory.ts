@@ -1,7 +1,8 @@
 // borrow-from: openclaw/src/memory/memory-store.ts (append + dedup pattern); dropped: SQLite backend, embeddings
 // ADR-011 Strategy C: tail-truncate on overflow, pressure note at 80%
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { dirname } from "node:path";
 
 const PRESSURE_THRESHOLD = 0.8;
@@ -25,7 +26,10 @@ export interface PersistentContextOpts {
 export async function appendMemory(memPath: string, text: string): Promise<void> {
 	mkdirSync(dirname(memPath), { recursive: true });
 	const line = text.trimEnd().endsWith("\n") ? text.trimEnd() : `${text.trimEnd()}\n`;
-	appendFileSync(memPath, line, "utf8");
+	const existing = existsSync(memPath) ? readFileSync(memPath, "utf8") : "";
+	const tmpPath = `${memPath}.tmp.${randomBytes(4).toString("hex")}`;
+	writeFileSync(tmpPath, existing + line, "utf8");
+	renameSync(tmpPath, memPath);
 }
 
 export async function isDuplicate(memPath: string, text: string): Promise<boolean> {

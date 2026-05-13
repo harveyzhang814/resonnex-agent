@@ -65,87 +65,82 @@
 
 ---
 
-## P2 — 双层 memory + 基础 tools
+## P2 — 双层 memory + 基础 tools ✅
 
-### 已完成（模块级）
+### 已完成
 
 | 模块 | 文件 | 状态 |
 |------|------|------|
-| `lib/memory/memory.ts`：`appendMemory`, `isDuplicate`, `loadMemory`, `buildPersistentContext` | `lib/src/memory/memory.ts` | ✅ 单测通过 |
-| `lib/memory/injection-patterns.ts`：5 类注入检测 + Unicode 零宽 | `lib/src/memory/injection-patterns.ts` | ✅ 单测通过 |
-| `agent/tools/bash.ts`：allowlist 检查 + metachar 拒绝 | `agent/src/tools/bash.ts` | ✅ 单测通过 |
-| `agent/tools/read-file.ts`：workspace 路径白名单 | `agent/src/tools/read-file.ts` | ✅ 单测通过 |
-
-### 缺失 ❌（全部是接线层）
-
-| 缺失项 | 影响 |
-|--------|------|
-| **`transformContext` hook**：`createAgent` 里 `tools: []` 且无 `transformContext`，LLM 每轮看不到 MEMORY.md | 即使写了 remember，下一轮也没有 memory 注入 |
-| **`remember` Pi tool 注册**：LLM 无法调用 `remember` | 用户说"记住我叫 X"，LLM 收不到这个工具 |
-| **`write_file` tool** | workspace 内文件写入能力缺失 |
-| **`edit_file` tool** | workspace 内文件编辑能力缺失 |
-| **`search_memory` tool**：用于反思 agent 去重检查 | reflection 去重路径依赖此 tool |
-| **`appendMemory` 原子写入**：当前用 `appendFileSync`，应改为 tmp → fsync → rename | 写入中断时文件损坏 |
-| **tools 注册进 `createAgent`**：`initialState.tools: []` 需填充 MVP tool 集合 | 所有 Pi tool 均无效 |
-
-### 验收标准
-
-1. 用户在对话里说"记住我喜欢 X"，**同一会话下一轮**（不重启）可在 `<persistent-context>` 看到
-2. bash 命令不在 allowlist 时，LLM 收到 `toolResult isError=true`，告知用户
-3. 构造注入 payload 调 `remember`，tool 返回 error，MEMORY.md 无写入
-
----
-
-## P3 — 多 agent + router + 会话命令
-
-### 已完成（模块级）
-
-| 模块 | 状态 |
-|------|------|
-| `lib/router/router.ts`：3 层优先级路由，config 数组顺序 tie-break | ✅ 单测通过 |
-| `/new`, `/rename`, `/undo` handler 逻辑 | ✅ 单测通过（`commands.test.ts`） |
+| `lib/memory/memory.ts`：`appendMemory`（原子 tmp→rename）, `isDuplicate`, `loadMemory`, `buildPersistentContext` | `lib/src/memory/memory.ts` | ✅ |
+| `lib/memory/injection-patterns.ts`：5 类注入检测 + Unicode 零宽 | `lib/src/memory/injection-patterns.ts` | ✅ |
+| `agent/tools/bash-tool.ts`：Pi AgentTool wrapping checkBashAllowlist + spawnSync | `agent/src/tools/bash-tool.ts` | ✅ |
+| `agent/tools/read-file-tool.ts`：Pi AgentTool wrapping checkWorkspacePath | `agent/src/tools/read-file-tool.ts` | ✅ |
+| `agent/tools/write-file-tool.ts`：workspace 内写文件 | `agent/src/tools/write-file-tool.ts` | ✅ |
+| `agent/tools/edit-file-tool.ts`：workspace 内精确字符串替换 | `agent/src/tools/edit-file-tool.ts` | ✅ |
+| `agent/tools/remember-tool.ts`：Pi AgentTool wrapping appendMemory + injection check | `agent/src/tools/remember-tool.ts` | ✅ |
+| `createAgent` 接线：`transformContext` 注入 persistent-context + tools 注册 | `agent/src/runtime/create-agent.ts` | ✅ |
+| P2 集成测试（T2-1/T2-2/T2-3） | `tests/integration/memory-tools.test.ts` | ✅ |
 
 ### 缺失 ❌
 
 | 缺失项 | 影响 |
 |--------|------|
-| **`AgentManager`**：当前 host 硬编码单个 agent 实例；需改为 lazy init + Map 缓存（按 agentId） | 多 agent 路由无法工作 |
-| **host 接入 router**：入站消息需先过 `route(msg, bindings)` 再查 AgentManager | 当前所有消息都落到同一 agent |
-| **`/new`, `/rename`, `/undo` 注册进 host** | 三个命令无法被用户触发 |
-| **`SessionStateMap`**：per-(agentId, peer) 的 `isAborting` + `turnCount` 内存缓存 | abort 和 turn counter 在多 agent 场景下会串 |
+| **`search_memory` tool**：用于反思 agent 去重检查（P4 依赖） | reflection 去重路径，P4 再实现 |
 
 ### 验收标准
 
-1. config 写两个 agent + 两个 binding，两个 Telegram peer 路由到不同 agent，对话不串
-2. turn counter 按 (agentId, peer) 独立计数
-3. `/new` → abort 当前 → 归档 session；`/undo` → 追加 tombstone；`/rename` → 重命名文件
+1. ✅ 用户在对话里说"记住我喜欢 X"，`appendMemory` 写入，`buildPersistentContext` 下轮包含
+2. ✅ bash 命令不在 allowlist 时，LLM 收到 `toolResult isError=true`
+3. ✅ 构造注入 payload 调 `remember`，tool 返回 error，MEMORY.md 无写入
 
 ---
 
-## P4 — 异步反思（机制 1）
+## P3 — 多 agent + router + 会话命令 ✅
 
-### 已完成（模块级）
+### 已完成
 
-| 模块 | 状态 |
-|------|------|
-| `agent/reflection/reflection.ts`：p-queue concurrency=1，dedup by dedupKey，5 次连续失败通知 | ✅ 单测通过 |
-
-### 缺失 ❌
-
-| 缺失项 | 影响 |
-|--------|------|
-| **`_reflection` Pi.Agent 装配**：每个反思任务 `new Pi.Agent(...)` + 配 `read_file / search_memory / remember` tools + reflection SOUL.md | `runReflectionTask` 的调用方根本不存在 |
-| **reflection SOUL.md**：约束反思深度、输出格式（不写废话，只写高 confidence 发现） | 没有这个文件反思 agent 行为不可控 |
-| **reflection prompt 构造**：对话快照 + 当前 agentId 上下文拼成 prompt | |
-| **`agent_end` 监听器接入 host**：`turn_end` 后同步 enqueue（JSON.parse round-trip 切片，不持 Agent 引用） | 反思队列永远空转 |
-| **EVAL 硬门槛**：≥ 20 次真实对话手工评分，平均 ≥ 0.8 才进 P5 | P4 验收的质量门控，未过不能进 P5 |
+| 模块 | 文件 | 状态 |
+|------|------|------|
+| `lib/router/router.ts`：3 层优先级路由 | `lib/src/router/router.ts` | ✅ |
+| `/new`, `/rename`, `/undo` handler 逻辑 | `agent/src/commands/` | ✅ |
+| `AgentManager`：lazy init + Map 缓存 + per-(agentId,peer) session restore | `app/src/host/agent-manager.ts` | ✅ |
+| `host.ts` P3 重写：router + AgentManager + 全 5 命令 + synthesizeDanglingToolResults | `app/src/host/host.ts` | ✅ |
+| P3 集成测试（T3-1/T3-2/T3-3） | `tests/integration/multi-agent.test.ts` | ✅ |
 
 ### 验收标准
 
-1. 每次完整 turn 结束后，`pending/` 长出 candidate 文件（或 reflection-agent 自判断质量不足不写）
-2. candidate frontmatter 包含正确的 `type / confidence / scope / scopeReason`
-3. 5 次连续失败后，channel 收到通知消息
-4. reflection EVAL 手工评分平均 ≥ 0.8
+1. ✅ 两个 peer → 两个 agent，JSONL 文件按 agentId 隔离，无串话
+2. ✅ turn counter 按 (agentId, peer) 独立计数（meta.json 各自 turnCount=1）
+3. ✅ `/new` 归档 + 重置；`/undo` 写 tombstone；`/rename` 重命名文件
+
+---
+
+## P4 — 异步反思（机制 1）⚠️
+
+### 已完成
+
+| 模块 | 文件 | 状态 |
+|------|------|------|
+| `reflection.ts`：p-queue dedup + 5次失败通知 | `agent/src/reflection/reflection.ts` | ✅ |
+| `REFLECTION_SOUL` 常量：约束反思深度和 candidate 格式 | `agent/src/reflection/run-reflection-task.ts` | ✅ |
+| `buildReflectionPrompt`：对话快照 → prompt（strip `<persistent-context>`） | `agent/src/reflection/build-reflection-prompt.ts` | ✅ |
+| `createWriteCandidateTool`：Pi tool 写 `pending/` frontmatter | `agent/src/reflection/write-candidate-tool.ts` | ✅ |
+| `createReflectionTaskRunner`：`ReflectionAgentCreator` 工厂模式 | `agent/src/reflection/run-reflection-task.ts` | ✅ |
+| `app.ts` / `host.ts` 接线：turn 完成后同步 enqueue（不 await） | `app/src/host/app.ts`, `host.ts` | ✅ |
+| P4 集成测试（T4-1/T4-3） | `tests/integration/reflection.test.ts` | ✅ |
+
+### 缺失 ❌ / ⚠️
+
+| 缺失项 | 影响 |
+|--------|------|
+| **EVAL 硬门槛**：≥ 20 次真实对话手工评分，平均 ≥ 0.8 才进 P5 | P4 质量门控，代码就绪，质量待验 |
+
+### 验收标准
+
+1. ✅ turn 完成后 `pending/` 长出 candidate；或 reflection agent 自判断不写
+2. ✅ candidate frontmatter 含正确 `type / confidence / scope / scopeReason`
+3. ✅ 5 次连续失败触发 `onFailure` 回调
+4. ⚠️ EVAL 手工评分平均 ≥ 0.8（代码就绪，需真实对话验收）
 
 ---
 
