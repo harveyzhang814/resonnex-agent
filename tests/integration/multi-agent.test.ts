@@ -1,11 +1,15 @@
-// T3-1: multi-agent routing isolation — two agents, two peers, no session crosstalk
-// T3-2: per-(agentId, peer) turn counter independence
+// T3-1: two peers route to different agents, no state cross-contamination
+// T3-2: turn counter is per-(agentId, peer)
+// T3-3: /undo writes tombstone; /rename renames session file
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Agent } from "@earendil-works/pi-agent-core";
+import { fauxAssistantMessage, registerFauxProvider, streamSimple } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { AgentLike } from "../../packages/agent/src/runtime/agent-like.js";
 import { createHarveyApp } from "../../packages/app/src/host/app.js";
+import type { HarveyAppConfig } from "../../packages/app/src/host/app.js";
+import { paths, route, type AgentConfig } from "../../packages/lib/src/index.js";
 
 const suiteName = "multi-agent";
 let TEST_HOME: string;
@@ -21,177 +25,208 @@ afterEach(() => {
 	delete process.env.HARVEY_HOME;
 });
 
-// ─── helpers ──────────────────────────────────────────────────────────────────
-
-function makeFakeAgent(fixedReply: string): AgentLike & { callCount: number } {
-	let _cb: ((evt: unknown) => void) | null = null;
-	const state: { messages: any[] } = { messages: [] };
-	let callCount = 0;
+function makeAgentConfig(id: string): AgentConfig {
 	return {
-		get callCount() { return callCount; },
-		subscribe(cb) { _cb = cb; return () => { _cb = null; }; },
-		async prompt(text) {
-			callCount++;
-			const msg = {
-				role: "assistant",
-				content: [{ type: "text", text: fixedReply }],
-				timestamp: Date.now(),
-			};
-			state.messages = [...state.messages, { role: "user", content: text }, msg];
-			_cb?.({ type: "agent_end", messages: state.messages });
-		},
-		async abort() {},
-		state,
-	};
-}
-
-function makeTwoAgentApp(codingAgent: AgentLike, lifeAgent: AgentLike) {
-	return createHarveyApp({
-		agents: [
-			{
-				id: "coding",
-				workspace: join(TEST_HOME, "agents", "coding", "workspace"),
-				tools: { allow: [] },
-			},
-			{
-				id: "life",
-				workspace: join(TEST_HOME, "agents", "life", "workspace"),
-				tools: { allow: [] },
-			},
-		],
-		providers: { main: { provider: "faux", model: "faux-1", apiKey: "test" } },
-		bindings: [
-			{
-				agentId: "coding",
-				match: { channel: "stub", accountId: "default", peer: { kind: "direct" as const, id: "user:alice" } },
-			},
-			{
-				agentId: "life",
-				match: { channel: "stub", accountId: "default" },
-			},
-		],
-		_agentInstances: { coding: codingAgent, life: lifeAgent },
-	});
+		id,
+		workspace: join(TEST_HOME, "agents", id, "workspace"),
+		tools: { allow: [] },
+		memory: { nudgeEnabled: false, coreMemoryByteCap: 32768, agentMemoryByteCap: 32768 },
+		session: { maxInMemoryMessages: 100, maxLinesPerFile: 1000 },
+	} as AgentConfig;
 }
 
 // ─── T3-1: routing isolation ──────────────────────────────────────────────────
 
-describe("T3-1: multi-agent routing isolation", () => {
-	it("routes alice to coding agent and bob to life agent", async () => {
-		const coding = makeFakeAgent("coding reply");
-		const life = makeFakeAgent("life reply");
-		const app = makeTwoAgentApp(coding, life);
+describe("T3-1: two peers route to different agents, no cross-contamination", () => {
+	it("alice→agentA, bob→agentB; each gets independent reply", async () => {
+		const fauxA = registerFauxProvider({ models: [{ id: "faux-a" }] });
+		const fauxB = registerFauxProvider({ models: [{ id: "faux-b" }] });
 
-		const r1 = await app.simulateInbound({ channel: "stub", peer: "user:alice", text: "hello" });
-		const r2 = await app.simulateInbound({ channel: "stub", peer: "user:bob", text: "hello" });
+		const agentA = new Agent({
+			streamFn: streamSimple,
+			getApiKey: () => undefined,
+			initialState: { model: fauxA.getModel(), systemPrompt: "You are coding agent.", tools: [] },
+			steeringMode: "one-at-a-time",
+			followUpMode: "one-at-a-time",
+		});
+		const agentB = new Agent({
+			streamFn: streamSimple,
+			getApiKey: () => undefined,
+			initialState: { model: fauxB.getModel(), systemPrompt: "You are writing agent.", tools: [] },
+			steeringMode: "one-at-a-time",
+			followUpMode: "one-at-a-time",
+		});
 
-		expect(r1).toBe("coding reply");
-		expect(r2).toBe("life reply");
-		expect(coding.callCount).toBe(1);
-		expect(life.callCount).toBe(1);
-	});
+		const appA = createHarveyApp({
+			agentId: "coding",
+			agentConfig: makeAgentConfig("coding"),
+			agent: agentA,
+			allowFrom: ["user:alice"],
+		} as HarveyAppConfig);
 
-	it("coding agent jsonl is written to coding sessions dir", async () => {
-		const app = makeTwoAgentApp(makeFakeAgent("a"), makeFakeAgent("b"));
-		await app.simulateInbound({ channel: "stub", peer: "user:alice", text: "hi" });
+		const appB = createHarveyApp({
+			agentId: "writing",
+			agentConfig: makeAgentConfig("writing"),
+			agent: agentB,
+			allowFrom: ["user:bob"],
+		} as HarveyAppConfig);
 
-		const codingJsonl = join(TEST_HOME, "agents", "coding", "sessions", "user:alice.jsonl");
-		expect(existsSync(codingJsonl)).toBe(true);
-	});
+		// Routing table
+		const bindings = [
+			{ agentId: "coding", match: { channel: "telegram", accountId: "default", peer: { kind: "direct" as const, id: "user:alice" } } },
+			{ agentId: "writing", match: { channel: "telegram", accountId: "default", peer: { kind: "direct" as const, id: "user:bob" } } },
+		];
 
-	it("life agent jsonl is written to life sessions dir", async () => {
-		const app = makeTwoAgentApp(makeFakeAgent("a"), makeFakeAgent("b"));
-		await app.simulateInbound({ channel: "stub", peer: "user:bob", text: "hi" });
+		function dispatch(peer: string, text: string) {
+			const msg = { channel: "telegram", accountId: "default", peer };
+			const agentId = route(msg, bindings);
+			if (agentId === "coding") return appA.simulateInbound({ peer, text });
+			if (agentId === "writing") return appB.simulateInbound({ peer, text });
+			return Promise.resolve(null);
+		}
 
-		const lifeJsonl = join(TEST_HOME, "agents", "life", "sessions", "user:bob.jsonl");
-		expect(existsSync(lifeJsonl)).toBe(true);
-	});
+		fauxA.setResponses([fauxAssistantMessage("Hello from coding")]);
+		fauxB.setResponses([fauxAssistantMessage("Hello from writing")]);
 
-	it("bob's messages do not appear in coding agent session", async () => {
-		const app = makeTwoAgentApp(makeFakeAgent("a"), makeFakeAgent("b"));
-		await app.simulateInbound({ channel: "stub", peer: "user:alice", text: "msg from alice" });
-		await app.simulateInbound({ channel: "stub", peer: "user:bob", text: "msg from bob" });
+		const aliceReply = await dispatch("user:alice", "hi");
+		const bobReply = await dispatch("user:bob", "hi");
 
-		const codingJsonl = join(TEST_HOME, "agents", "coding", "sessions", "user:alice.jsonl");
-		const content = readFileSync(codingJsonl, "utf8");
-		expect(content).toContain("msg from alice");
-		expect(content).not.toContain("msg from bob");
-	});
+		expect(aliceReply).toBe("Hello from coding");
+		expect(bobReply).toBe("Hello from writing");
 
-	it("alice's messages do not appear in life agent session", async () => {
-		const app = makeTwoAgentApp(makeFakeAgent("a"), makeFakeAgent("b"));
-		await app.simulateInbound({ channel: "stub", peer: "user:alice", text: "msg from alice" });
-		await app.simulateInbound({ channel: "stub", peer: "user:bob", text: "msg from bob" });
+		// Each faux consumed exactly 1 response — no cross-contamination
+		expect(fauxA.getPendingResponseCount()).toBe(0);
+		expect(fauxB.getPendingResponseCount()).toBe(0);
 
-		const lifeJsonl = join(TEST_HOME, "agents", "life", "sessions", "user:bob.jsonl");
-		const content = readFileSync(lifeJsonl, "utf8");
-		expect(content).toContain("msg from bob");
-		expect(content).not.toContain("msg from alice");
+		// JSONL files are per-agent — alice has a file under coding/, bob under writing/
+		const aliceJsonl = paths.sessionJsonl("coding", "user:alice");
+		const bobJsonl = paths.sessionJsonl("writing", "user:bob");
+		expect(existsSync(aliceJsonl)).toBe(true);
+		expect(existsSync(bobJsonl)).toBe(true);
+		// No cross files
+		expect(existsSync(paths.sessionJsonl("coding", "user:bob"))).toBe(false);
+		expect(existsSync(paths.sessionJsonl("writing", "user:alice"))).toBe(false);
+
+		fauxA.unregister();
+		fauxB.unregister();
 	});
 });
 
-// ─── defaultAgentId fallback ──────────────────────────────────────────────────
+// ─── T3-2: per-(agentId, peer) turn counter ──────────────────────────────────
 
-describe("defaultAgentId fallback", () => {
-	it("routes unmatched peer to defaultAgentId when set", async () => {
-		const coding = makeFakeAgent("coding reply");
-		const life = makeFakeAgent("life reply");
-		const app = createHarveyApp({
-			agents: [
-				{ id: "coding", workspace: join(TEST_HOME, "agents", "coding", "workspace"), tools: { allow: [] } },
-				{ id: "life", workspace: join(TEST_HOME, "agents", "life", "workspace"), tools: { allow: [] } },
-			],
-			providers: { main: { provider: "faux", model: "faux-1", apiKey: "test" } },
-			bindings: [
-				{ agentId: "coding", match: { channel: "stub", accountId: "default", peer: { kind: "direct" as const, id: "user:alice" } } },
-			],
-			defaultAgentId: "life",
-			_agentInstances: { coding, life },
+describe("T3-2: turn counter is per-(agentId, peer)", () => {
+	it("two peers on same agent accumulate independent counters", async () => {
+		const faux = registerFauxProvider();
+		faux.setResponses([
+			fauxAssistantMessage("reply to alice"),
+			fauxAssistantMessage("reply to bob"),
+		]);
+
+		const agent = new Agent({
+			streamFn: streamSimple,
+			getApiKey: () => undefined,
+			initialState: { model: faux.getModel(), systemPrompt: "Test.", tools: [] },
+			steeringMode: "one-at-a-time",
+			followUpMode: "one-at-a-time",
 		});
 
-		// alice matches binding → coding
-		const r1 = await app.simulateInbound({ channel: "stub", peer: "user:alice", text: "hi" });
-		// bob has no binding → falls back to life
-		const r2 = await app.simulateInbound({ channel: "stub", peer: "user:bob", text: "hi" });
-
-		expect(r1).toBe("coding reply");
-		expect(r2).toBe("life reply");
-	});
-
-	it("returns null when no binding and no defaultAgentId", async () => {
-		const coding = makeFakeAgent("coding reply");
+		// Single app allowing both peers (allowFrom empty = allow all)
 		const app = createHarveyApp({
-			agents: [
-				{ id: "coding", workspace: join(TEST_HOME, "agents", "coding", "workspace"), tools: { allow: [] } },
-			],
-			providers: { main: { provider: "faux", model: "faux-1", apiKey: "test" } },
-			bindings: [],
-			// no defaultAgentId
-			_agentInstances: { coding },
-		});
+			agentId: "coding",
+			agentConfig: makeAgentConfig("coding"),
+			agent,
+			allowFrom: [],  // empty = no filter (allow all)
+		} as HarveyAppConfig);
 
-		const reply = await app.simulateInbound({ channel: "stub", peer: "user:anyone", text: "hi" });
-		expect(reply).toBeNull();
+		await app.simulateInbound({ peer: "user:alice", text: "hi" });
+		await app.simulateInbound({ peer: "user:bob", text: "hi" });
+
+		// Both session files should exist independently
+		expect(existsSync(paths.sessionJsonl("coding", "user:alice"))).toBe(true);
+		expect(existsSync(paths.sessionJsonl("coding", "user:bob"))).toBe(true);
+
+		// Each meta file should have turnCount=1
+		const aliceMeta = JSON.parse(readFileSync(paths.sessionMeta("coding", "user:alice"), "utf8"));
+		const bobMeta = JSON.parse(readFileSync(paths.sessionMeta("coding", "user:bob"), "utf8"));
+		expect(aliceMeta.turnCount).toBe(1);
+		expect(bobMeta.turnCount).toBe(1);
+
+		faux.unregister();
 	});
 });
 
-// ─── T3-2: per-(agentId, peer) turn counter independence ─────────────────────
+// ─── T3-3: /undo and /rename ─────────────────────────────────────────────────
 
-describe("T3-2: per-(agentId, peer) turn counter independence", () => {
-	it("coding and life turn counters increment independently", async () => {
-		const { paths } = await import("@harvey-agent/lib");
-		const app = makeTwoAgentApp(makeFakeAgent("a"), makeFakeAgent("b"));
+describe("T3-3: /undo and /rename session commands", () => {
+	it("/undo appends tombstone to JSONL", async () => {
+		const faux = registerFauxProvider();
+		faux.setResponses([fauxAssistantMessage("reply"), fauxAssistantMessage("reply2")]);
 
-		// 3 turns for alice (coding), 1 turn for bob (life)
-		await app.simulateInbound({ channel: "stub", peer: "user:alice", text: "t1" });
-		await app.simulateInbound({ channel: "stub", peer: "user:alice", text: "t2" });
-		await app.simulateInbound({ channel: "stub", peer: "user:alice", text: "t3" });
-		await app.simulateInbound({ channel: "stub", peer: "user:bob", text: "t1" });
+		const agent = new Agent({
+			streamFn: streamSimple,
+			getApiKey: () => undefined,
+			initialState: { model: faux.getModel(), systemPrompt: "Test.", tools: [] },
+			steeringMode: "one-at-a-time",
+			followUpMode: "one-at-a-time",
+		});
 
-		const codingMeta = JSON.parse(readFileSync(paths.sessionMeta("coding", "user:alice"), "utf8"));
-		const lifeMeta = JSON.parse(readFileSync(paths.sessionMeta("life", "user:bob"), "utf8"));
+		const app = createHarveyApp({
+			agentId: "coding",
+			agentConfig: makeAgentConfig("coding"),
+			agent,
+			allowFrom: ["user:alice"],
+		} as HarveyAppConfig);
 
-		expect(codingMeta.turnCount).toBe(3);
-		expect(lifeMeta.turnCount).toBe(1);
+		// Do one turn to create the session file
+		await app.simulateInbound({ peer: "user:alice", text: "hello" });
+
+		const jsonlPath = paths.sessionJsonl("coding", "user:alice");
+		const linesBefore = readFileSync(jsonlPath, "utf8").trim().split("\n").filter(Boolean);
+		expect(linesBefore).toHaveLength(2); // user + assistant
+
+		// /undo
+		await app.simulateInbound({ peer: "user:alice", text: "/undo" });
+
+		const linesAfter = readFileSync(jsonlPath, "utf8").trim().split("\n").filter(Boolean);
+		expect(linesAfter).toHaveLength(3); // user + assistant + tombstone
+		const tombstone = JSON.parse(linesAfter[linesAfter.length - 1]);
+		expect(tombstone.role).toBe("tombstone");
+		expect(tombstone.pairsToRemove).toBe(1);
+
+		faux.unregister();
+	});
+
+	it("/rename renames the session JSONL file", async () => {
+		const faux = registerFauxProvider();
+		faux.setResponses([fauxAssistantMessage("reply")]);
+
+		const agent = new Agent({
+			streamFn: streamSimple,
+			getApiKey: () => undefined,
+			initialState: { model: faux.getModel(), systemPrompt: "Test.", tools: [] },
+			steeringMode: "one-at-a-time",
+			followUpMode: "one-at-a-time",
+		});
+
+		const app = createHarveyApp({
+			agentId: "coding",
+			agentConfig: makeAgentConfig("coding"),
+			agent,
+			allowFrom: ["user:alice"],
+		} as HarveyAppConfig);
+
+		await app.simulateInbound({ peer: "user:alice", text: "hello" });
+
+		const originalPath = paths.sessionJsonl("coding", "user:alice");
+		expect(existsSync(originalPath)).toBe(true);
+
+		// /rename to "myproject"
+		await app.simulateInbound({ peer: "user:alice", text: "/rename myproject" });
+
+		const renamedPath = paths.sessionJsonl("coding", "myproject");
+		expect(existsSync(originalPath)).toBe(false);
+		expect(existsSync(renamedPath)).toBe(true);
+
+		faux.unregister();
 	});
 });

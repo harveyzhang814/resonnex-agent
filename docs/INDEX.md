@@ -14,6 +14,7 @@
 | 首次安装（dev-setup 脚本 + API key 配置） | [how-to/runbook.md §1](how-to/runbook.md#1-首次安装macos) |
 | 装机 / 部署 / 排错 | [how-to/runbook.md](how-to/runbook.md) |
 | 看做了什么 + 啥时候做啥 | [explanation/roadmap.md](explanation/roadmap.md) |
+| 查各 P 级哪些模块已完成 / 还缺什么 | [reference/implementation-plan.md](reference/implementation-plan.md) |
 | 查 config 字段 / 文件格式 / 依赖版本 | [reference/tech-stack.md](reference/tech-stack.md) |
 | 写测试或跑 EVAL | [reference/testing.md](reference/testing.md) |
 | 知道某个决定为啥这么定 | [rfcs/](rfcs/) 按编号 |
@@ -46,6 +47,7 @@
 | 文件 | 用途 |
 |------|------|
 | [reference/tech-stack.md](reference/tech-stack.md) | 技术栈选型、版本固定、配置 schema、文件系统布局、上游借鉴对照 |
+| [reference/implementation-plan.md](reference/implementation-plan.md) | P0-P6 各阶段实施状态（✅/⚠️/❌）+ 缺失项 + 验收标准 |
 | [reference/testing.md](reference/testing.md) | 测试金字塔、faux provider、反思 EVAL 协议、nudge EVAL 协议 |
 | [reference/risks.md](reference/risks.md) | 已知风险登记（按子系统分类）、phase 1 实测验证清单 |
 | [reference/glossary.md](reference/glossary.md) | 项目术语表（A-Z）+ 缩写 |

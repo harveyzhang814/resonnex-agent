@@ -1,181 +1,184 @@
-// borrow-from: openclaw/src/host/host.ts (config + channel wire); dropped: multi-agent routing (phase 3)
-// Programmatic host assembly — usable from tests (simulateInbound) and production (start + real channels).
-// Pi types are fully encapsulated in @harvey-agent/agent; app.ts has zero direct Pi imports.
+// borrow-from: none (P1 testable app factory; host.ts was Telegram-coupled)
+// dropped: multi-agent routing (P3), AgentManager, channel adapter wiring
 import {
-	type AgentLike,
 	CommandRegistry,
-	createAgent,
 	getLastAssistantMessage,
 	helpCommand,
+	newCommand,
 	PromptQueueManager,
+	renameCommand,
 	restoreSession,
 	runTurn,
 	stopCommand,
+	synthesizeDanglingToolResults,
+	undoCommand,
 } from "@harvey-agent/agent";
+import type { Agent, ReflectionQueue } from "@harvey-agent/agent";
 import {
 	appendJsonl,
 	type AgentConfig,
-	type Binding,
 	type ChannelMessage,
 	incrementTurnCount,
 	loadRecentMessages,
-	resolveAgentId,
 } from "@harvey-agent/lib";
-import type { Channel } from "../channels/channel.js";
-
-export type { AgentLike } from "@harvey-agent/agent";
 
 export interface HarveyAppConfig {
-	agents: AgentConfig[];
-	providers: {
-		main: { provider: string; model: string; apiKey: string; piModelOverride?: unknown };
-	};
-	bindings: Binding[];
-	/** Fallback agentId when no binding matches — mirrors config.defaultAgentId. */
-	defaultAgentId?: string;
-	/**
-	 * Testing hook: pre-built agent instances keyed by agentId.
-	 * When present for an agent, createAgent() is skipped for that id.
-	 */
-	_agentInstances?: Record<string, AgentLike>;
+	agentId: string;
+	agentConfig: AgentConfig;
+	agent: Agent;
+	allowFrom?: string[];
+	/** Optional reflection queue — when set, enqueues a reflection task after each successful turn. */
+	reflectionQueue?: ReflectionQueue;
 }
 
 export interface HarveyApp {
-	/** Start real channels (Telegram etc). Not required for test use. */
-	start(channels: Channel[]): Promise<void>;
-	stop(): Promise<void>;
-	/**
-	 * Route and process an inbound ChannelMessage through the full pipeline:
-	 * router → session restore → command intercept → queue → runTurn → jsonl.
-	 * Returns the agent reply text, or null if routing produced no match.
-	 */
-	handleMessage(msg: ChannelMessage): Promise<string | null>;
-	/**
-	 * Inject a message without a real channel. Used by integration tests.
-	 * Returns the agent reply text, or null if the peer is not allowed.
-	 */
+	/** Inject a message directly (used by tests and stub channel). Returns first reply or null. */
 	simulateInbound(opts: {
-		channel: string;
-		accountId?: string;
 		peer: string;
 		text: string;
+		channel?: string;
+		accountId?: string;
 	}): Promise<string | null>;
-	/** Wait for all per-peer prompt queues to finish. */
+	/** Process a ChannelMessage through the queue (production use). */
+	processMessage(msg: ChannelMessage): Promise<string | null>;
+	/** Wait until all queued turns finish. */
 	waitForIdle(): Promise<void>;
+	/** Register a listener that fires for every outbound reply. */
+	onReply(cb: (evt: { peer: string; text: string }) => void): void;
+	/** Restore session history from JSONL into agent state (call once at startup). */
+	restoreSessionForPeer(peerId: string): Promise<void>;
+	stop(): void;
 }
 
-export function createHarveyApp(cfg: HarveyAppConfig): HarveyApp {
-	// Build agent map: use _agentInstances override for testing, otherwise createAgent().
-	const agents = new Map<string, AgentLike>();
-	for (const ac of cfg.agents) {
-		const override = cfg._agentInstances?.[ac.id];
-		if (override) {
-			agents.set(ac.id, override);
-		} else {
-			// createAgent() returns Pi's Agent; cast to AgentLike (structural subset).
-			agents.set(ac.id, createAgent({
-				config: ac,
-				provider: cfg.providers.main.provider,
-				model: cfg.providers.main.model,
-				apiKey: cfg.providers.main.apiKey,
-				piModelOverride: cfg.providers.main.piModelOverride,
-			}) as AgentLike);
-		}
-	}
-
+export function createHarveyApp(config: HarveyAppConfig): HarveyApp {
+	const { agentId, agentConfig, agent } = config;
 	const queue = new PromptQueueManager(10);
-
 	const registry = new CommandRegistry();
 	registry.register(helpCommand(registry));
 	registry.register(stopCommand);
+	registry.register(newCommand);
+	registry.register(undoCommand);
+	registry.register(renameCommand);
 
-	const restoredSessions = new Set<string>();
-	let channelStopFns: Array<() => Promise<void>> = [];
+	const replyListeners: Array<(evt: { peer: string; text: string }) => void> = [];
 
-	async function handleMessage(msg: ChannelMessage): Promise<string | null> {
-		const agentId = resolveAgentId(
-			{ channel: msg.channel, accountId: msg.accountId, peer: msg.peer.id },
-			cfg.bindings as Parameters<typeof resolveAgentId>[1],
-			cfg.defaultAgentId,
-		);
-		if (!agentId) return null;
+	function emit(peer: string, text: string): void {
+		for (const cb of replyListeners) cb({ peer, text });
+	}
 
-		const agent = agents.get(agentId);
-		const agentCfg = cfg.agents.find((a) => a.id === agentId);
-		if (!agent || !agentCfg) return null;
-
-		const peerId = msg.peer.id;
-		const sessionKey = `${agentId}::${peerId}`;
-
-		if (!restoredSessions.has(sessionKey)) {
-			restoredSessions.add(sessionKey);
-			const maxInMemory = agentCfg.session?.maxInMemoryMessages ?? 100;
-			const recent = await loadRecentMessages(agentId, peerId, maxInMemory);
-			restoreSession(agent, recent);
+	async function processMessage(msg: ChannelMessage): Promise<string | null> {
+		// allowFrom filter
+		if (config.allowFrom && config.allowFrom.length > 0) {
+			if (!config.allowFrom.includes(msg.peer.id)) return null;
 		}
 
+		const replies: string[] = [];
+		const send = async (text: string): Promise<void> => {
+			replies.push(text);
+			emit(msg.peer.id, text);
+		};
+
+		// Slash command dispatch (not queued — runs immediately)
 		const parsed = registry.parse(msg.text);
 		if (parsed) {
 			const cmd = registry.find(parsed.name);
-			if (!cmd) return "Unknown command. /help to list.";
-			let cmdReply = "";
-			await cmd.execute({
-				agentId,
-				agent,
-				channelMsg: msg,
-				send: async (t) => { cmdReply = t; },
-				args: parsed.args,
-			});
-			return cmdReply || null;
+			if (cmd) {
+				await cmd.execute({ agentId, agent, channelMsg: msg, send, args: parsed.args });
+			} else {
+				await send("Unknown command. /help to list.");
+			}
+			return replies[replies.length - 1] ?? null;
 		}
 
-		return queue.enqueue(agentId, peerId, async () => {
-			await appendJsonl(agentId, peerId, {
-				role: "user",
-				content: msg.text,
-				timestamp: msg.receivedAt,
+		// Normal prompt — serialised per (agentId, peer)
+		try {
+			await queue.enqueue(agentId, msg.peer.id, async () => {
+				await appendJsonl(agentId, msg.peer.id, {
+					role: "user",
+					content: msg.text,
+					timestamp: msg.receivedAt,
+				});
+
+				let reply = "";
+				try {
+					reply = await runTurn(agent, msg.text);
+				} catch {
+					await send("Sorry, something went wrong.");
+					return;
+				}
+
+				// Synthesize toolResult stubs for any tool calls that were mid-flight during abort
+				const synths = synthesizeDanglingToolResults(agent);
+				for (const s of synths) {
+					await appendJsonl(agentId, msg.peer.id, s);
+				}
+
+				if (reply) {
+					await send(reply);
+				}
+
+				const last = getLastAssistantMessage(agent);
+				if (last) {
+					await appendJsonl(agentId, msg.peer.id, last);
+				}
+
+				await incrementTurnCount(agentId, msg.peer.id);
+
+				// Enqueue reflection synchronously (fire-and-forget — must NOT await to avoid deadlock)
+				if (config.reflectionQueue) {
+					const snapshot = JSON.parse(JSON.stringify(agent.state.messages));
+					config.reflectionQueue.enqueue(
+						{
+							agentId,
+							sessionId: msg.peer.id,
+							messageSnapshot: snapshot,
+							dedupKey: msg.peer.id,
+						},
+						{ isAborting: false },
+					);
+				}
 			});
-
-			const replyText = await runTurn(agent, msg.text);
-
-			const last = getLastAssistantMessage(agent);
-			if (last) {
-				await appendJsonl(agentId, peerId, last);
+		} catch (err) {
+			if (err instanceof Error && err.message.includes("queue full")) {
+				await send("还在处理之前的消息，请稍候...");
+			} else {
+				throw err;
 			}
+		}
 
-			await incrementTurnCount(agentId, peerId);
-			return replyText || null;
-		});
+		return replies[replies.length - 1] ?? null;
 	}
 
 	return {
-		async start(channels) {
-			for (const ch of channels) {
-				await ch.start(async (msg) => { await handleMessage(msg); });
-				channelStopFns.push(() => ch.stop());
-			}
-		},
+		processMessage,
 
-		async stop() {
-			await Promise.all(channelStopFns.map((fn) => fn()));
-			channelStopFns = [];
-		},
-
-		handleMessage,
-
-		async simulateInbound(opts) {
+		simulateInbound(opts) {
 			const msg: ChannelMessage = {
-				channel: opts.channel,
+				channel: opts.channel ?? "stub",
 				accountId: opts.accountId ?? "default",
 				peer: { kind: "direct", id: opts.peer },
 				text: opts.text,
 				receivedAt: Date.now(),
 			};
-			return handleMessage(msg);
+			return processMessage(msg);
 		},
 
 		async waitForIdle() {
 			await queue.waitForIdle();
+		},
+
+		onReply(cb) {
+			replyListeners.push(cb);
+		},
+
+		async restoreSessionForPeer(peerId: string) {
+			const max = agentConfig.session?.maxInMemoryMessages ?? 100;
+			const recent = await loadRecentMessages(agentId, peerId, max);
+			restoreSession(agent, recent);
+		},
+
+		stop() {
+			// No-op for P1; future: agent.abort() + channel.stop()
 		},
 	};
 }

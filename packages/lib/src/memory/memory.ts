@@ -1,10 +1,13 @@
-// borrow-from: hermes-agent concept of persistent memory appends; dropped: SQLite backend
-// spec §3.2: locked append + dedup is caller's responsibility; §3.1 buildPersistentContext for transformContext
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
-import lockfile from "proper-lockfile";
+// borrow-from: openclaw/src/memory/memory-store.ts (append + dedup pattern); dropped: SQLite backend, embeddings
+// ADR-011 Strategy C: tail-truncate on overflow, pressure note at 80%
 
-export interface MemoryLoadResult {
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { dirname } from "node:path";
+
+const PRESSURE_THRESHOLD = 0.8;
+
+export interface MemoryLoad {
 	text: string;
 	bytes: number;
 	cap: number;
@@ -13,71 +16,67 @@ export interface MemoryLoadResult {
 	truncated?: boolean;
 }
 
-export interface BuildContextInput {
+export interface PersistentContextOpts {
 	coreMemPath: string;
 	agentMemPath: string;
 	coreMemCap: number;
 	agentMemCap: number;
-	pendingNudge?: string[] | null;
 }
 
-export async function appendMemory(filePath: string, text: string): Promise<void> {
-	mkdirSync(dirname(filePath), { recursive: true });
-	if (!existsSync(filePath)) writeFileSync(filePath, "");
-	const release = await lockfile.lock(filePath, { retries: { retries: 5, minTimeout: 50 } });
-	try {
-		const line = `- [${new Date().toISOString()}] ${text.trim()}\n`;
-		writeFileSync(filePath, readFileSync(filePath, "utf8") + line);
-	} finally {
-		await release();
-	}
+export async function appendMemory(memPath: string, text: string): Promise<void> {
+	mkdirSync(dirname(memPath), { recursive: true });
+	const line = text.trimEnd().endsWith("\n") ? text.trimEnd() : `${text.trimEnd()}\n`;
+	const existing = existsSync(memPath) ? readFileSync(memPath, "utf8") : "";
+	const tmpPath = `${memPath}.tmp.${randomBytes(4).toString("hex")}`;
+	writeFileSync(tmpPath, existing + line, "utf8");
+	renameSync(tmpPath, memPath);
 }
 
-export async function isDuplicate(filePath: string, text: string): Promise<boolean> {
-	if (!existsSync(filePath)) return false;
+export async function isDuplicate(memPath: string, text: string): Promise<boolean> {
+	if (!existsSync(memPath)) return false;
+	const content = readFileSync(memPath, "utf8");
 	const needle = text.trim();
-	return readFileSync(filePath, "utf8")
+	return content
 		.split("\n")
-		.some((line) => line.trim() === needle || line.includes(needle));
+		.map((l) => l.trim())
+		.includes(needle);
 }
 
-export async function loadMemory(filePath: string, byteCap: number): Promise<MemoryLoadResult> {
-	if (!existsSync(filePath)) return { text: "", bytes: 0, cap: byteCap, pct: 0 };
-	const bytes = statSync(filePath).size;
-	const pct = Math.round((bytes / byteCap) * 100);
-	const pressureNote =
-		pct >= 80 ? `memory usage: ${pct}% of ${byteCap} byte cap — consider compacting MEMORY.md` : undefined;
-
-	if (bytes <= byteCap) {
-		return { text: readFileSync(filePath, "utf8"), bytes, cap: byteCap, pct, pressureNote };
+export async function loadMemory(memPath: string, cap: number): Promise<MemoryLoad> {
+	if (!existsSync(memPath)) {
+		return { text: "", bytes: 0, cap, pct: 0 };
 	}
-	// tail truncation: keep last byteCap bytes
-	const buf = readFileSync(filePath);
-	const tail = buf.subarray(buf.byteLength - byteCap);
-	return { text: tail.toString("utf8"), bytes, cap: byteCap, pct, pressureNote, truncated: true };
+
+	const raw = readFileSync(memPath, "utf8");
+	const bytes = Buffer.byteLength(raw, "utf8");
+	const pct = Math.round((bytes / cap) * 100);
+
+	if (bytes <= cap) {
+		const result: MemoryLoad = { text: raw, bytes, cap, pct };
+		if (pct >= PRESSURE_THRESHOLD * 100) {
+			result.pressureNote = `memory usage: ${pct}% of ${cap}B cap — consider promoting or dismissing candidates`;
+		}
+		return result;
+	}
+
+	// tail-truncate: keep last `cap` bytes
+	const buf = Buffer.from(raw, "utf8");
+	const tail = buf.slice(buf.length - cap).toString("utf8");
+	const result: MemoryLoad = { text: tail, bytes, cap, pct, truncated: true };
+	if (pct >= PRESSURE_THRESHOLD * 100) {
+		result.pressureNote = `memory usage: ${pct}% of ${cap}B cap — consider promoting or dismissing candidates`;
+	}
+	return result;
 }
 
-export async function buildPersistentContext(input: BuildContextInput): Promise<string> {
-	const core = await loadMemory(input.coreMemPath, input.coreMemCap);
-	const agent = await loadMemory(input.agentMemPath, input.agentMemCap);
+export async function buildPersistentContext(opts: PersistentContextOpts): Promise<string> {
+	const { coreMemPath, agentMemPath, coreMemCap, agentMemCap } = opts;
 
-	const parts: string[] = [];
-	if (core.text.trim()) {
-		parts.push(
-			`  <core-memory bytes="${core.bytes}" cap="${core.cap}" pct="${core.pct}">\n${core.text.trim()}\n  </core-memory>`,
-		);
-	}
-	if (agent.text.trim()) {
-		parts.push(
-			`  <agent-memory bytes="${agent.bytes}" cap="${agent.cap}" pct="${agent.pct}">\n${agent.text.trim()}\n  </agent-memory>`,
-		);
-	}
-	if (input.pendingNudge && input.pendingNudge.length > 0) {
-		const lines = input.pendingNudge.map((t, i) => `    (${i + 1}) ${t}`).join("\n");
-		parts.push(
-			`  <pending-memory-candidates>\n${lines}\n    Use promote_memory or dismiss_candidate.\n  </pending-memory-candidates>`,
-		);
-	}
-	if (parts.length === 0) return "";
-	return `<persistent-context>\n${parts.join("\n")}\n</persistent-context>`;
+	const core = await loadMemory(coreMemPath, coreMemCap);
+	const agent = await loadMemory(agentMemPath, agentMemCap);
+
+	const coreTag = `<core-memory bytes="${core.bytes}" cap="${core.cap}" pct="${core.pct}">\n${core.text}</core-memory>`;
+	const agentTag = `<agent-memory bytes="${agent.bytes}" cap="${agent.cap}" pct="${agent.pct}">\n${agent.text}</agent-memory>`;
+
+	return `<persistent-context>\n${coreTag}\n${agentTag}\n</persistent-context>`;
 }
