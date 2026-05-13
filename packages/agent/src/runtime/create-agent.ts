@@ -1,5 +1,5 @@
 // borrow-from: openclaw/src/agents/pi-embedded-runner/run/attempt.ts
-// Phase 2: transformContext injects persistent-context; tools wired from config.
+// Phase 2: transformContext injects persistent-context; tools registered from allow-list.
 // dropped: multi-account auth profile rotation, context-pruning extension
 // Pi API: Agent constructor takes AgentOptions; model+systemPrompt set via initialState.
 // getModel(provider, modelId) from @earendil-works/pi-ai; streamSimple is the StreamFn.
@@ -13,10 +13,6 @@ import { createReadFileTool } from "../tools/read-file-tool.js";
 import { createRememberTool } from "../tools/remember-tool.js";
 import { createWriteFileTool } from "../tools/write-file-tool.js";
 import { buildSystemPrompt } from "./system-prompt.js";
-import { makeReadFileTool, makeWriteFileTool, makeEditFileTool } from "../tools/read-file.js";
-import { makeBashTool } from "../tools/bash.js";
-import { makeRememberTool } from "../tools/remember.js";
-import { makeSearchMemoryTool } from "../tools/search-memory.js";
 
 export interface CreateAgentInput {
 	config: AgentConfig;
@@ -44,33 +40,20 @@ export function createAgent(input: CreateAgentInput): Agent {
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	const piModel = (piModelOverride as any) ?? getModel(provider as any, modelId as any);
 
-	const allow = new Set(config.tools.allow);
-	const tools = [];
-	if (allow.has("read_file")) tools.push(makeReadFileTool(config.workspace));
-	if (allow.has("write_file")) tools.push(makeWriteFileTool(config.workspace));
-	if (allow.has("edit_file")) tools.push(makeEditFileTool(config.workspace));
-	if (allow.has("bash")) tools.push(makeBashTool(config.tools.bash ?? { allow: [] }));
-	if (allow.has("remember")) tools.push(makeRememberTool(config.id));
-	if (allow.has("search_memory")) tools.push(makeSearchMemoryTool(config.id));
-
-	const coreCap = config.memory?.coreMemoryByteCap ?? 32768;
-	const agentCap = config.memory?.agentMemoryByteCap ?? 32768;
-
 	const workspace = config.workspace;
-	const coreMemPath = paths.coreMemory();
 	const agentMemPath = paths.agentMemory(config.id);
+	const coreMemPath = paths.coreMemory();
 	const coreMemCap = config.memory?.coreMemoryByteCap ?? 32768;
 	const agentMemCap = config.memory?.agentMemoryByteCap ?? 32768;
 
-	const bashAllow = config.tools.bash?.allow ?? config.tools.allow ?? [];
-
-	const tools = [
-		createRememberTool(agentMemPath),
-		createBashTool({ allow: bashAllow }),
-		createReadFileTool(workspace),
-		createWriteFileTool(workspace),
-		createEditFileTool(workspace),
-	];
+	// Only register tools explicitly listed in config.tools.allow
+	const allow = new Set(config.tools.allow);
+	const tools = [];
+	if (allow.has("remember")) tools.push(createRememberTool(agentMemPath));
+	if (allow.has("bash")) tools.push(createBashTool(config.tools.bash ?? { allow: [] }));
+	if (allow.has("read_file")) tools.push(createReadFileTool(workspace));
+	if (allow.has("write_file")) tools.push(createWriteFileTool(workspace));
+	if (allow.has("edit_file")) tools.push(createEditFileTool(workspace));
 
 	const agent = new Agent({
 		streamFn: streamSimple,

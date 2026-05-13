@@ -29,19 +29,6 @@ afterEach(async () => {
 	delete process.env.HARVEY_HOME;
 });
 
-// ─── helpers ──────────────────────────────────────────────────────────────────
-
-/**
- * Fake Pi-Agent duck-type. subscribe() stores callback; prompt() fires agent_end
- * synchronously so runTurn() resolves immediately. Mirrors makeFakeAgent in run-turn.test.ts.
- *
- * For T1-3 (recall): checks state.messages for keywords so session restore is verified end-to-end.
- */
-function makeFakeAgent(fixedReply = "OK"): AgentLike & { callCount: number } {
-	let _cb: ((evt: unknown) => void) | null = null;
-	const state: { messages: any[] } = { messages: [] };
-	let callCount = 0;
-
 const AGENT_ID = "coding";
 
 function makeAgentConfig(): AgentConfig {

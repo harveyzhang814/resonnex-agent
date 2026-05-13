@@ -47,3 +47,12 @@ export function route(msg: ChannelMessage, bindings: Binding[]): string | null {
 
 	return best?.agentId ?? null;
 }
+
+/** Alias for route() with optional defaultAgentId fallback. */
+export function resolveAgentId(
+	msg: ChannelMessage,
+	bindings: Binding[],
+	defaultAgentId?: string,
+): string | null {
+	return route(msg, bindings) ?? defaultAgentId ?? null;
+}
