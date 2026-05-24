@@ -49,6 +49,7 @@
 | [reference/tech-stack.md](reference/tech-stack.md) | 技术栈选型、版本固定、配置 schema、文件系统布局、上游借鉴对照 |
 | [reference/implementation-plan.md](reference/implementation-plan.md) | P0-P6 各阶段实施状态（✅/⚠️/❌）+ 缺失项 + 验收标准 |
 | [reference/testing.md](reference/testing.md) | 测试金字塔、faux provider、反思 EVAL 协议、nudge EVAL 协议 |
+| [reference/stdio-channel-api.md](reference/stdio-channel-api.md) | StdioChannel API 规范：接口签名、数据模型、错误码、约束、测试矩阵 |
 | [reference/acceptance-test-p0-p4.html](reference/acceptance-test-p0-p4.html) | P0-P4 产品验收测试方案（HTML 交互式，32 个场景，harvey chat 主路径，含 EVAL 20 轮评分表，localStorage 状态持久化）|
 | [reference/acceptance-test-p0-p4.md](reference/acceptance-test-p0-p4.md) | 旧版验收方案（Markdown，已被 HTML 版取代，保留作参考）|
 | [reference/risks.md](reference/risks.md) | 已知风险登记（按子系统分类）、phase 1 实测验证清单 |
