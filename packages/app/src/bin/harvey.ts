@@ -25,6 +25,18 @@ async function main() {
 			await runMemory(process.argv.slice(3));
 			return;
 		}
+		case "chat": {
+			const { startChat } = await import("../host/chat-host.js");
+			const agentIdx = process.argv.indexOf("--agent");
+			if (agentIdx !== -1 && !process.argv[agentIdx + 1]) {
+				console.error("harvey chat: --agent requires a value");
+				process.exit(2);
+			}
+			const agentId = agentIdx !== -1 ? process.argv[agentIdx + 1] : undefined;
+			const resume = process.argv.includes("--resume");
+			await startChat({ agentId, resume });
+			return;
+		}
 		case "install-service":
 		case "restart":
 			console.error(`harvey ${sub}: not yet implemented (phase 1+)`);
@@ -33,7 +45,7 @@ async function main() {
 		case undefined:
 		case "--help":
 		case "-h":
-			console.log(`usage: harvey <doctor|start|memory|install-service|restart>`);
+			console.log(`usage: harvey <doctor|start|chat|memory|install-service|restart>`);
 			return;
 		default:
 			console.error(`unknown subcommand: ${sub}`);

@@ -69,4 +69,16 @@ describe("harvey CLI dispatch", () => {
 		// exit 0 = all checks passed, exit 1 = some checks failed — both are valid here
 		expect([0, 1]).toContain(code);
 	});
+
+	it("exits 1 for chat with missing config", () => {
+		// Without a config file, startChat should exit 1
+		const { code } = runHarvey(["chat"]);
+		expect(code).toBe(1);
+	});
+
+	it("exits 2 for chat --agent with missing value", () => {
+		const { code, stderr } = runHarvey(["chat", "--agent"]);
+		expect(code).toBe(2);
+		expect(stderr).toContain("--agent requires a value");
+	});
 });
