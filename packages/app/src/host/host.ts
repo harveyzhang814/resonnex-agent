@@ -7,22 +7,17 @@ import {
 	createReflectionQueue,
 	createReflectionTaskRunner,
 	createWriteCandidateTool,
-	getLastAssistantMessage,
 	helpCommand,
 	newCommand,
 	PromptQueueManager,
 	REFLECTION_SOUL,
 	renameCommand,
 	restoreSession,
-	runTurn,
 	stopCommand,
-	synthesizeDanglingToolResults,
 	undoCommand,
 } from "@harvey-agent/agent";
 import {
-	appendJsonl,
 	type ChannelMessage,
-	incrementTurnCount,
 	loadConfig,
 	loadRecentMessages,
 	route,
@@ -32,6 +27,7 @@ import { getModel, streamSimple } from "@earendil-works/pi-ai";
 import { Telegraf } from "telegraf";
 import { TelegramChannel } from "../channels/telegram.js";
 import { AgentManager } from "./agent-manager.js";
+import { runAgentTurn } from "./run-agent-turn.js";
 
 export async function startHost(): Promise<void> {
 	const cfg = loadConfig();
@@ -132,29 +128,7 @@ export async function startHost(): Promise<void> {
 			// normal prompt — serialised per (agentId, peer)
 			try {
 				await queue.enqueue(agentId, msg.peer.id, async () => {
-					await appendJsonl(agentId, msg.peer.id, {
-						role: "user",
-						content: msg.text,
-						timestamp: msg.receivedAt,
-					});
-
-					let replyText = "";
-					try {
-						replyText = await runTurn(agent, msg.text);
-					} catch {
-						await send("Sorry, something went wrong.");
-						return;
-					}
-
-					const synths = synthesizeDanglingToolResults(agent);
-					for (const s of synths) await appendJsonl(agentId, msg.peer.id, s);
-
-					if (replyText) await send(replyText);
-
-					const last = getLastAssistantMessage(agent);
-					if (last) await appendJsonl(agentId, msg.peer.id, last);
-
-					await incrementTurnCount(agentId, msg.peer.id);
+					await runAgentTurn(agent, agentId, msg.peer.id, msg, channel);
 
 					// Enqueue reflection synchronously (fire-and-forget — must NOT await)
 					if (reflectionQueue) {
