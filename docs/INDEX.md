@@ -39,6 +39,7 @@
 | 文件 | 用途 |
 |------|------|
 | [how-to/runbook.md](how-to/runbook.md) | 安装、部署、日常操作、备份、故障排查、升级、卸载 |
+| [how-to/analyze-agent-systems.md](how-to/analyze-agent-systems.md) | PM 五阶段研究方法论：地形侦查→机制解剖→取舍审计→产物结构化→闭环验证，含 Prompt 模板库 |
 
 ## reference/ — 参考文档
 
